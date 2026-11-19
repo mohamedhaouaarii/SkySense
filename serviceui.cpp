@@ -13,6 +13,10 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QInputDialog>
+#include <QMap>
+#include <algorithm>
+#include <functional>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -25,6 +29,11 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QCompleter>
+#include <QStringListModel>
+#include <QAbstractItemView>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
 #include <QList>
@@ -205,6 +214,9 @@ public:
     void setCheckedIds(const QVector<int> &ids) {
         for(QCheckBox *box:boxes) box->setChecked(ids.contains(box->property("personId").toInt()));
     }
+    void setCheckedNames(const QStringList &names) {
+        for(QCheckBox *box:boxes) box->setChecked(names.contains(box->text(),Qt::CaseInsensitive));
+    }
 };
 
 class ServiceReportCalendar final : public QCalendarWidget {
@@ -377,27 +389,124 @@ int minutesBetween(const QString &from,const QString &to);
 
 
 
+// The service ID is never typed: it is generated automatically (1, 2, 3 ...) and
+// only lives in the Oracle column ID_SERVICE (primary key). The next number is read from
+// Oracle itself (highest ID_SERVICE + 1), so it keeps increasing even when
+// the screen list is out of date; the screen list is only the fallback (no Oracle).
 QString nextServiceId()
 {
-    int next=1;
+    int next=ServiceModel().nextNumber();
     for(const auto &record:serviceRecords) {
         bool ok=false;
-        const int number=record.id.mid(4).toInt(&ok);
+        const int number=record.id.toInt(&ok);
         if(ok) next=qMax(next,number+1);
     }
-    return QString("SRV-%1").arg(next,3,10,QChar('0'));
+    return QString::number(next);
 }
+
+// ---- Service title: the user TYPES it, suggestions appear while typing ----------------------
+struct ServiceSuggestion { QString title,type; };
+const QVector<ServiceSuggestion> &serviceSuggestions()
+{
+    static const QVector<ServiceSuggestion> list{
+        {"Routine Maintenance","Maintenance"},{"Sensor Calibration","Calibration"},{"Camera Inspection","Inspection"},
+        {"Weather Station Repair","Repair"},{"Data Connectivity Check","Connectivity"},{"Software Update","Software"},
+        {"Firmware Update","Software"},{"Anemometer Calibration","Calibration"},{"Humidity Sensor Calibration","Calibration"},
+        {"Pressure Sensor Calibration","Calibration"},{"Temperature Sensor Replacement","Repair"},
+        {"Rain Gauge Cleaning","Maintenance"},{"Data Logger Maintenance","Maintenance"},{"Battery Replacement","Repair"},
+        {"Solar Panel Inspection","Inspection"},{"Power Supply Check","Inspection"},
+        {"Lightning Protection Inspection","Inspection"},{"Antenna Alignment","Connectivity"},
+        {"Network Connectivity Test","Connectivity"}};
+    return list;
+}
+// Suggested titles = the built-in ones + the titles already used in the database.
+QStringList serviceTitleSuggestions()
+{
+    QStringList titles;
+    for(const auto &suggestion:serviceSuggestions()) titles<<suggestion.title;
+    for(const auto &record:serviceRecords) if(!record.title.isEmpty() && !titles.contains(record.title,Qt::CaseInsensitive)) titles<<record.title;
+    titles.sort(Qt::CaseInsensitive);
+    return titles;
+}
+// Words that really contain a double letter (access, antenna, pressure ...): only these may keep it.
+QStringList serviceKnownWords()
+{
+    static const QStringList extra{"access","accessory","antenna","assessment","annual","battery","connect","connection","connectivity",
+        "commissioning","cooling","corrosion","disconnect","email","fall","fill","install","installation","installing","missing","offline",
+        "pressure","rainfall","report","roof","support","supply","troubleshooting","tool","weekly","wireless","switch","terminal",
+        "mattress","summary","stabilizer","address","cabling","accuracy","accumulator","transmitter","wiring","off"};
+    QStringList words=extra;
+    for(const QString &title:serviceTitleSuggestions()) words<<title.toLower().split(' ',Qt::SkipEmptyParts);
+    return words;
+}
+// Keeps letters and single spaces only (no digit, no symbol), capitalises each word and removes
+// stretched letters: "routineeee" -> "Routine", "rooutine" -> "Routine". A double letter is kept when
+// it belongs to a known word (access, antenna ...) or when the word is not a known one (hello);
+// a third equal letter in a row is never kept.
+QString cleanServiceTitle(const QString &input)
+{
+    const QStringList known=serviceKnownWords();
+    auto startsKnownWord=[&known](const QString &prefix) {
+        for(const QString &word:known) if(word.startsWith(prefix)) return true;
+        return false;
+    };
+    QString out,word;
+    auto flushWord=[&]() { out+=word; word.clear(); };
+    int run=0;
+    for(const QChar c:input) {
+        if(c.isLetter()) {
+            if(!word.isEmpty() && word.back().toLower()==c.toLower()) {
+                ++run;
+                const bool doubleOk=startsKnownWord((word+c).toLower());          // ac|cc|ess is a real word start
+                const bool singleOk=startsKnownWord(word.toLower());              // "routin" + "n" is not
+                if(run>=3 && singleOk) continue;                                  // routineee -> routine
+                if(run>=3 && !doubleOk) continue;                                 // unknown word: at most 2 equal letters
+                if(run==2 && !doubleOk && singleOk) continue;                     // routinee -> routine
+            } else run=1;
+            word+=word.isEmpty()?c.toUpper():c;
+        } else if(c.isSpace()) {
+            if(!word.isEmpty()) { flushWord(); out+=' '; }
+            run=0;
+        }
+        // anything else (digits, . , - _ @ # ...) is dropped
+    }
+    flushWord();
+    return out.left(60);
+}
+// Final check used when saving: 3+ letters, words separated by single spaces.
+bool isValidServiceTitle(const QString &title)
+{
+    static const QRegularExpression rule(QStringLiteral("^\\p{L}+( \\p{L}+)*$"));
+    return title.size()>=3 && title.size()<=60 && rule.match(title).hasMatch();
+}
+
+QString priceText(double price) { return QString("%1 DT").arg(price,0,'f',2); }
 
 QString serviceLoadError;   // filled when the Oracle SELECT fails (shown once on the Services page)
 
-// Loads the Services list from Oracle (table SKYSENSE_SERVICES).
+// Loads the Services list from Oracle (table SERVICE).
 // Demo rows are used ONLY when Oracle is not connected (--skip-oracle) and are never written to the database.
 void initialiseServiceData()
 {
     serviceStationChoices={{1,"ALP-03","Alpine Ridge"},{2,"COA-01","Coastal Bay"},{3,"FOR-12","Pine Forest"},{4,"VAL-07","Green Valley"},{5,"DES-05","Desert View"}};
-    servicePersonChoices={{1,"Alex Martin"},{2,"Sophie Chen"},{3,"James Wilson"},{4,"Emma Davis"},{5,"Ryan Kim"}};
+    // Staff page members (id = number of STF-2025-0xx). Only ACTIVE staff can be assigned to a service.
+    servicePersonChoices={{2,"Alex Martin"},{3,"Sophia Chen"},{4,"James Wilson"},{5,"Emma Thompson"},
+                          {6,"Daniel Kim"},{7,"Olivia Davis"},{8,"Ryan Patel"},{9,"Isabella Garcia"}};
+    std::sort(servicePersonChoices.begin(),servicePersonChoices.end(),[](const ServicePersonChoice &a,const ServicePersonChoice &b){ return a.name<b.name; });
     serviceRecords.clear(); serviceLoadError.clear();
     if(QSqlDatabase::database().isOpen()) {
+        QVector<ServicePersonChoice> databasePeople;
+        QSqlQuery people(QSqlDatabase::database());
+        if(people.exec(QStringLiteral("SELECT ID_PERSONNEL, PRENOM, NOM FROM PERSONNEL "
+                                     "WHERE UPPER(STATUT)='ACTIVE' AND FONCTION='Service Assignee' "
+                                     "AND UPPER(PRENOM||' '||NOM) IN ('ALEX MARTIN','SOPHIA CHEN','JAMES WILSON','EMMA THOMPSON',"
+                                     "'DANIEL KIM','OLIVIA DAVIS','RYAN PATEL','ISABELLA GARCIA') ORDER BY PRENOM, NOM"))) {
+            while(people.next()) {
+                const QString displayName=(people.value(1).toString().trimmed()+QLatin1Char(' ')+people.value(2).toString().trimmed()).trimmed();
+                if(!displayName.isEmpty()) databasePeople.append({people.value(0).toInt(),displayName});
+            }
+        }
+        if(!databasePeople.isEmpty()) servicePersonChoices=databasePeople;
         QVector<ServiceRecord> loaded;
         if(ServiceModel().loadAll(loaded,&serviceLoadError)) serviceRecords=loaded;
         return;
@@ -417,11 +526,12 @@ void initialiseServiceData()
         if(status=="Completed") record.actualEndTime="11:30";
         serviceRecords.append(record);
     };
-    addDemoService("SRV-001","Routine Maintenance","Maintenance",0,2,"Oct 20, 2026","High","In Progress",150);
-    addDemoService("SRV-002","Sensor Calibration","Calibration",1,1,"Oct 21, 2026","Medium","Scheduled",95);
-    addDemoService("SRV-003","Camera Inspection","Inspection",2,0,"Oct 18, 2026","Low","Completed",80);
-    addDemoService("SRV-004","Weather Station Repair","Repair",3,3,"Oct 16, 2026","High","Overdue",220);
-    addDemoService("SRV-005","Data Connectivity Check","Connectivity",0,4,"Oct 22, 2026","Medium","Scheduled",70);
+    addDemoService("1","Routine Maintenance","Maintenance",0,2,"Apr 24, 2025","High","In Progress",180.00);
+    addDemoService("2","Sensor Calibration","Calibration",1,1,"Apr 24, 2025","Medium","Scheduled",125.00);
+    addDemoService("3","Camera Inspection","Inspection",2,0,"Apr 25, 2025","Low","Completed",95.00);
+    addDemoService("4","Weather Station Repair","Repair",3,3,"Apr 25, 2025","High","Overdue",240.00);
+    addDemoService("5","Data Connectivity Check","Connectivity",0,6,"Apr 25, 2025","Medium","Scheduled",110.00);
+    addDemoService("6","Software Update","Software",4,5,"Apr 26, 2025","Low","Scheduled",85.00);
 }
 
 
@@ -467,8 +577,29 @@ int onTimeRate(const PerformanceStats &s)
     return total>0?qRound(100.0*s.onTime/total):-1;
 }
 
-bool writeServicesPdf(const QString &path,const QVector<ServiceRecord> &records,QString *error,const QDate &reportDate=QDate::currentDate())
+// Each PDF is made for ONE module (cahier: "chaque PDF est destiné à un seul module"):
+// the columns, the order of the rows and the summary change with the person who will read it.
+enum class PdfAudience { General, Staff, Maintenance, Stations };
+
+QString audienceName(PdfAudience a)
 {
+    switch(a) {
+    case PdfAudience::Staff: return "Staff management";
+    case PdfAudience::Maintenance: return "Maintenance management";
+    case PdfAudience::Stations: return "Stations management";
+    default: return "Services management";
+    }
+}
+
+bool writeServicesPdf(const QString &path,const QVector<ServiceRecord> &recordsInput,QString *error,const QDate &reportDate=QDate::currentDate(),PdfAudience audience=PdfAudience::General)
+{
+    QVector<ServiceRecord> records=recordsInput;
+    if(audience==PdfAudience::Staff)
+        std::stable_sort(records.begin(),records.end(),[](const ServiceRecord &a,const ServiceRecord &b){ return a.assignee.compare(b.assignee,Qt::CaseInsensitive)<0; });
+    else if(audience==PdfAudience::Stations)
+        std::stable_sort(records.begin(),records.end(),[](const ServiceRecord &a,const ServiceRecord &b){ return a.stationCode.compare(b.stationCode,Qt::CaseInsensitive)<0; });
+    else if(audience==PdfAudience::Maintenance)
+        std::stable_sort(records.begin(),records.end(),[](const ServiceRecord &a,const ServiceRecord &b){ return QDate::fromString(a.date,"MMM dd, yyyy")<QDate::fromString(b.date,"MMM dd, yyyy"); });
     if(records.isEmpty()) {
         if(error) *error="There are no visible services to export.";
         return false;
@@ -510,10 +641,10 @@ bool writeServicesPdf(const QString &path,const QVector<ServiceRecord> &records,
         QPixmap logo(":/assets/logo/skysense_logo.png");
         if(!logo.isNull()) painter.drawPixmap(QRect(contentLeft,y,190,66),logo.scaled(190,66,Qt::KeepAspectRatio,Qt::SmoothTransformation));
         useFont(25,QFont::Bold,dark);
-        painter.drawText(QRect(contentLeft+215,y+2,contentWidth-215,34),Qt::AlignLeft|Qt::AlignVCenter,"Services Operations Report");
+        painter.drawText(QRect(contentLeft+215,y+2,contentWidth-215,34),Qt::AlignLeft|Qt::AlignVCenter,audience==PdfAudience::General?QString("Services Operations Report"):QString("Services Report • %1").arg(audienceName(audience)));
         useFont(12,QFont::Normal,secondary);
         painter.drawText(QRect(contentLeft+215,y+38,contentWidth-215,22),Qt::AlignLeft|Qt::AlignVCenter,
-                          QString("Report date %1 • %2 service records").arg(QLocale(QLocale::English).toString(reportDate,"dd MMMM yyyy")).arg(records.size()));
+                          QString("Report date %1 • %2 service records • For: %3").arg(QLocale(QLocale::English).toString(reportDate,"dd MMMM yyyy")).arg(records.size()).arg(audienceName(audience)));
         y+=78; painter.fillRect(QRect(contentLeft,y,contentWidth,3),AppTheme::brush(painter, accent)); y+=18;
         if(includeSummary) {
             const QStringList labels{"Total","Scheduled","In Progress","Completed","Overdue"};
@@ -532,26 +663,76 @@ bool writeServicesPdf(const QString &path,const QVector<ServiceRecord> &records,
                 useFont(24,QFont::Bold,i==0?accent:dark); painter.drawText(card.adjusted(14,30,-10,-5),Qt::AlignLeft|Qt::AlignVCenter,QString::number(values[i]));
             }
             y+=86;
-            int completed=0, checklistTasks=0, late=0;
+            int completed=0, checklistTasks=0, late=0, high=0, overdue=0;
+            double totalCost=0.0, pendingCost=0.0;
+            QHash<QString,int> perAssignee, perStation; QSet<QString> lateStations;
             for(const auto &record:records) {
-                if(record.status=="Completed") ++completed;
+                if(record.status=="Completed") ++completed; else pendingCost+=record.unitPrice;
                 checklistTasks+=record.checklist.size();
                 if(finishedLate(record)) ++late;
+                if(record.priority=="High") ++high;
+                if(record.status=="Overdue") { ++overdue; lateStations.insert(record.stationCode); }
+                totalCost+=record.unitPrice;
+                for(const QString &name:record.assignee.split(", ",Qt::SkipEmptyParts)) ++perAssignee[name];
+                ++perStation[record.stationCode];
+            }
+            auto topList=[](const QHash<QString,int> &hash,int limit) {
+                QList<QPair<int,QString>> items; for(auto it=hash.begin();it!=hash.end();++it) items.append({it.value(),it.key()});
+                std::sort(items.begin(),items.end(),[](const QPair<int,QString> &l,const QPair<int,QString> &r){ return l.first!=r.first?l.first>r.first:l.second<r.second; });
+                QStringList out; for(int i=0;i<items.size()&&i<limit;++i) out<<QString("%1 (%2)").arg(items[i].second).arg(items[i].first);
+                return out.join(", ");
+            };
+            QString summaryTitle,summaryText;
+            if(audience==PdfAudience::Staff) {
+                summaryTitle="Workload per assignee";
+                summaryText=QString("%1 assignee%2 • most services: %3").arg(perAssignee.size()).arg(perAssignee.size()==1?"":"s").arg(topList(perAssignee,4));
+            } else if(audience==PdfAudience::Maintenance) {
+                summaryTitle="Cost and interventions summary";
+                summaryText=QString("Total cost %1 • still to do %2 • %3 high-priority • %4 overdue • %5 checklist task%6")
+                    .arg(priceText(totalCost),priceText(pendingCost)).arg(high).arg(overdue).arg(checklistTasks).arg(checklistTasks==1?"":"s");
+            } else if(audience==PdfAudience::Stations) {
+                summaryTitle="Services per station";
+                summaryText=QString("%1 station%2 concerned • %3 with an overdue service • most services: %4")
+                    .arg(perStation.size()).arg(perStation.size()==1?"":"s").arg(lateStations.size()).arg(topList(perStation,4));
+            } else {
+                summaryTitle="Completion and cost summary";
+                summaryText=QString("%1 of %2 services completed • %3 local checklist task%4 • %5 late service%6 • total cost %7")
+                    .arg(completed).arg(records.size()).arg(checklistTasks).arg(checklistTasks==1?"":"s")
+                    .arg(late).arg(late==1?"":"s").arg(priceText(totalCost));
             }
             const QRect summary(contentLeft,y,contentWidth,48);
             painter.setPen(AppTheme::pen(painter, QPen(line,1))); painter.setBrush(AppTheme::brush(painter, QColor("#f8fbff"))); painter.drawRoundedRect(summary,8,8);
-            useFont(12,QFont::DemiBold,dark); painter.drawText(summary.adjusted(14,5,-14,-25),Qt::AlignLeft|Qt::AlignVCenter,"Completion summary");
+            useFont(12,QFont::DemiBold,dark); painter.drawText(summary.adjusted(14,5,-14,-25),Qt::AlignLeft|Qt::AlignVCenter,summaryTitle);
             useFont(11,QFont::Normal,secondary);
-            painter.drawText(summary.adjusted(14,23,-14,-4),Qt::AlignLeft|Qt::AlignVCenter,
-                QString("%1 of %2 services completed • %3 local checklist task%4 • %5 late service%6")
-                    .arg(completed).arg(records.size()).arg(checklistTasks).arg(checklistTasks==1?"":"s")
-                    .arg(late).arg(late==1?"":"s"));
+            painter.drawText(summary.adjusted(14,23,-14,-4),Qt::AlignLeft|Qt::AlignVCenter,summaryText);
             y+=60;
         }
     };
 
-    const QStringList headings{"ID","Service","Type","Station","Assignee","Schedule","Priority","Status"};
-    const QVector<int> weights{7,20,11,13,14,16,8,11};
+    struct PdfColumn { QString heading; int weight; std::function<QString(const ServiceRecord &)> value; };
+    const PdfColumn colService{"Service",19,[](const ServiceRecord &r){ return r.title; }};
+    const PdfColumn colType{"Type",11,[](const ServiceRecord &r){ return r.type; }};
+    const PdfColumn colStation{"Station",13,[](const ServiceRecord &r){ return r.stationCode+"\n"+r.stationName; }};
+    const PdfColumn colAssignee{"Assignee",14,[](const ServiceRecord &r){ return r.assignee; }};
+    const PdfColumn colSchedule{"Schedule",15,[](const ServiceRecord &r){ return r.date+"\n"+r.startTime+" – "+r.endTime; }};
+    const PdfColumn colPriority{"Priority",8,[](const ServiceRecord &r){ return r.priority; }};
+    const PdfColumn colStatus{"Status",10,[](const ServiceRecord &r){ return r.status; }};
+    const PdfColumn colPrice{"Price",10,[](const ServiceRecord &r){ return priceText(r.unitPrice); }};
+    const PdfColumn colTasks{"Tasks done",8,[](const ServiceRecord &r){
+        int done=0; for(int i=0;i<r.checklist.size();++i) if(i<r.checklistDone.size()&&r.checklistDone[i]) ++done;
+        return QString("%1 / %2").arg(done).arg(r.checklist.size()); }};
+    auto sized=[](PdfColumn c,int weight){ c.weight=weight; return c; };
+    QVector<PdfColumn> columns;
+    if(audience==PdfAudience::Staff)             // who does what, and when
+        columns={sized(colAssignee,18),sized(colService,20),sized(colType,11),sized(colSchedule,16),sized(colStation,14),sized(colPriority,9),sized(colStatus,12)};
+    else if(audience==PdfAudience::Maintenance)  // where and when to intervene, tasks, and the price
+        columns={sized(colStation,15),sized(colService,19),sized(colType,11),sized(colSchedule,15),sized(colPriority,8),sized(colStatus,10),sized(colTasks,8),sized(colPrice,14)};
+    else if(audience==PdfAudience::Stations)     // which services concern each station
+        columns={sized(colStation,20),sized(colService,20),sized(colType,12),sized(colSchedule,16),sized(colAssignee,10),sized(colPriority,10),sized(colStatus,12)};
+    else
+        columns={colService,colType,colStation,colAssignee,colSchedule,colPriority,colStatus,colPrice};
+    QStringList headings; QVector<int> weights;
+    for(const auto &c:columns) { headings<<c.heading; weights<<c.weight; }
     QVector<int> widths; int used=0;
     for(int i=0;i<weights.size();++i) {
         const int width=i==weights.size()-1?contentWidth-used:contentWidth*weights[i]/100;
@@ -575,16 +756,13 @@ bool writeServicesPdf(const QString &path,const QVector<ServiceRecord> &records,
         const auto &record=records[index];
         if(index%2) painter.fillRect(QRect(contentLeft,y,contentWidth,rowHeight),AppTheme::brush(painter, QColor("#f8fbff")));
         painter.setPen(AppTheme::pen(painter, line)); painter.drawLine(contentLeft,y+rowHeight,contentRight,y+rowHeight);
-        const QStringList values{
-            record.id,record.title,record.type,record.stationCode+"\n"+record.stationName,record.assignee,
-            record.date+"\n"+record.startTime+" – "+record.endTime,record.priority,record.status
-        };
+        QStringList values; for(const auto &c:columns) values<<c.value(record);
         int x=contentLeft; useFont(11,QFont::Normal,dark);
         for(int column=0;column<values.size();++column) {
-            QFont font=painter.font(); font.setBold(column==0||column==1); painter.setFont(font);
+            QFont font=painter.font(); font.setBold(column==0); painter.setFont(font);
             QColor valueColor=dark;
-            if(column==6) valueColor=record.priority=="High"?QColor("#d9363e"):record.priority=="Medium"?QColor("#b77900"):QColor("#168653");
-            if(column==7) valueColor=record.status=="Overdue"?QColor("#d9363e"):record.status=="Completed"?QColor("#168653"):QColor("#246ec5");
+            if(headings[column]=="Priority") valueColor=record.priority=="High"?QColor("#d9363e"):record.priority=="Medium"?QColor("#b77900"):QColor("#168653");
+            if(headings[column]=="Status") valueColor=record.status=="Overdue"?QColor("#d9363e"):record.status=="Completed"?QColor("#168653"):QColor("#246ec5");
             painter.setPen(AppTheme::pen(painter, valueColor));
             painter.drawText(QRect(x+8,y+5,widths[column]-16,rowHeight-10),Qt::AlignLeft|Qt::AlignVCenter|Qt::TextWordWrap,values[column]);
             x+=widths[column];
@@ -632,37 +810,38 @@ public:
             QRectF box(r.center().x()-8,r.center().y()-8,16,16); p->setPen(AppTheme::pen(*p, QPen(checked?blue:QColor("#8ca7d3"),1.3))); p->setBrush(AppTheme::brush(*p, checked?blue:Qt::white)); p->drawRoundedRect(box,3,3);
             if(checked) { p->translate(box.topLeft()); p->scale(16.0/24,16.0/24); symbol(*p,"check",Qt::white); }
         } else if(col==1) {
-            font.setBold(true); p->setFont(font); p->drawText(r.adjusted(9,0,-3,0),Qt::AlignVCenter,record.id);
-        } else if(col==2) {
             p->save(); p->translate(r.left()+8,r.center().y()-11); symbol(*p,glyphForType(record.type),blue); p->restore();
             font.setBold(true); p->setFont(font); p->drawText(r.adjusted(39,0,-4,0),Qt::AlignVCenter,record.title);
-        } else if(col==3) {
+        } else if(col==2) {
             p->setPen(AppTheme::pen(*p, muted)); p->drawText(r.adjusted(8,0,-3,0),Qt::AlignVCenter,record.type);
-        } else if(col==4) {
+        } else if(col==3) {
             font.setBold(true); p->setFont(font); p->drawText(r.adjusted(8,3,-3,-r.height()/2+2),Qt::AlignVCenter,record.stationCode);
             font.setBold(false); p->setFont(font); p->setPen(AppTheme::pen(*p, muted)); p->drawText(r.adjusted(8,r.height()/2-1,-3,-3),Qt::AlignVCenter,record.stationName);
-        } else if(col==5) {
+        } else if(col==4) {
             const QStringList people=record.assigneeList(); const QString firstPerson=people.value(0);
             const QString initials=firstPerson.split(' ').value(0).left(1)+firstPerson.split(' ').value(1).left(1);
             const QColor avatar[]={QColor("#e3efff"),QColor("#fbe9e1"),QColor("#e8e4fb"),QColor("#f8e9f0"),QColor("#e5f5ec"),QColor("#f2eddf")};
             p->setPen(AppTheme::pen(*p, Qt::NoPen)); p->setBrush(AppTheme::brush(*p, avatar[row%6])); p->drawEllipse(QRectF(r.left()+7,r.center().y()-13,26,26));
             p->setPen(AppTheme::pen(*p, QColor("#28517c"))); p->drawText(QRectF(r.left()+7,r.center().y()-13,26,26),Qt::AlignCenter,initials);
             p->setPen(AppTheme::pen(*p, navy)); p->drawText(r.adjusted(39,0,-2,0),Qt::AlignVCenter,people.size()>1?firstPerson+QString("  +%1").arg(people.size()-1):firstPerson);
-        } else if(col==6) {
+        } else if(col==5) {
             p->save(); p->translate(r.left()+7,r.center().y()-10); symbol(*p,"calendar",muted); p->restore();
             p->setPen(AppTheme::pen(*p, muted)); p->drawText(r.adjusted(34,3,-2,-r.height()/2+1),Qt::AlignVCenter,record.date);
             p->drawText(r.adjusted(34,r.height()/2-1,-2,-3),Qt::AlignVCenter,record.startTime+" - "+record.endTime);
-        } else if(col==7 || col==8) {
-            const QString value=col==7?record.priority:record.status; QColor bg,fg;
-            if(col==7) { bg=value=="High"?QColor("#fde5e6"):value=="Medium"?QColor("#fff1d4"):QColor("#e5f8ed"); fg=value=="High"?QColor("#dc4551"):value=="Medium"?QColor("#bb8113"):QColor("#23985d"); }
+        } else if(col==6 || col==7) {
+            const QString value=col==6?record.priority:record.status; QColor bg,fg;
+            if(col==6) { bg=value=="High"?QColor("#fde5e6"):value=="Medium"?QColor("#fff1d4"):QColor("#e5f8ed"); fg=value=="High"?QColor("#dc4551"):value=="Medium"?QColor("#bb8113"):QColor("#23985d"); }
             else { bg=value=="Completed"?QColor("#ddf7e9"):value=="Overdue"?QColor("#ffe4e7"):value=="In Progress"?QColor("#e4f1ff"):QColor("#e9f3ff"); fg=value=="Completed"?QColor("#13834f"):value=="Overdue"?QColor("#d34756"):QColor("#2474c6"); }
             QRectF badge(r.left()+4,r.center().y()-13,r.width()-8,26);
-            if(col==8) {
+            if(col==7) {
                 QColor halo=fg; halo.setAlpha(qRound(7+40*pulseLevel));
                 p->setPen(AppTheme::pen(*p, Qt::NoPen)); p->setBrush(AppTheme::brush(*p, halo));
                 p->drawRoundedRect(badge.adjusted(-2,-2,2,2),15,15);
             }
             p->setPen(AppTheme::pen(*p, Qt::NoPen)); p->setBrush(AppTheme::brush(*p, bg)); p->drawRoundedRect(badge,13,13); p->setPen(AppTheme::pen(*p, fg)); p->drawText(badge,Qt::AlignCenter,value);
+        } else if(col==8) {
+            font.setBold(true); p->setFont(font); p->setPen(AppTheme::pen(*p, navy));
+            p->drawText(r.adjusted(8,0,-4,0),Qt::AlignVCenter|Qt::AlignLeft,priceText(record.unitPrice));
         } else {
             p->setPen(AppTheme::pen(*p, Qt::NoPen)); p->setBrush(AppTheme::brush(*p, navy)); for(int i=-1;i<=1;++i) p->drawEllipse(QPointF(r.center().x()+i*7,r.center().y()),1.5,1.5);
         }
@@ -684,11 +863,12 @@ protected:
 
 class ServiceTable final : public QTableWidget {
     std::function<void()> changeCallback;
+    std::function<void(int)> selectionCallback;   // called with the selected row, or -1
     QHash<int,bool> ascendingSort;
 public:
     ServiceTable():QTableWidget(serviceRecords.size(),10) {
         setObjectName("serviceTable"); setHorizontalHeader(new ServiceHeader(this)); viewport()->setMouseTracking(true); setMouseTracking(true);
-        setHorizontalHeaderLabels({"","ID","Title","Type","Station","Assignee","Scheduled Date","Priority","Status","Actions"});
+        setHorizontalHeaderLabels({"","Title","Type","Station","Assignee","Scheduled Date","Priority","Status","Price","Actions"});
         verticalHeader()->hide(); verticalHeader()->setDefaultSectionSize(42); horizontalHeader()->setFixedHeight(40); horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
         horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed); setItemDelegate(new ServiceDelegate(this)); setShowGrid(false); setSelectionMode(QAbstractItemView::NoSelection); setEditTriggers(QAbstractItemView::NoEditTriggers); setFocusPolicy(Qt::NoFocus);
         setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -696,12 +876,14 @@ public:
         connect(horizontalHeader(),&QHeaderView::sectionClicked,this,[this](int column) {
             if(column>0 && column<9) sortRecords(column);
         });
-        connect(this,&QTableWidget::cellClicked,this,[this](int row,int column) {
-            if(column!=0) return;
+        connect(this,&QTableWidget::cellClicked,this,[this](int row,int) {
+            // clicking anywhere on a row selects it (one row at a time); clicking it again unselects it
             auto *check=item(row,0);
             if(!check) return;
-            check->setCheckState(check->checkState()==Qt::Checked?Qt::Unchecked:Qt::Checked);
-            viewport()->update();
+            const bool turnOn=check->checkState()!=Qt::Checked;
+            for(int r=0;r<rowCount();++r) if(auto *other=item(r,0)) other->setCheckState(Qt::Unchecked);
+            if(turnOn) check->setCheckState(Qt::Checked);
+            viewport()->update(); notifySelection();
         });
         setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed); setMinimumWidth(0);
         auto *statusPulse=new QTimer(this);
@@ -738,6 +920,8 @@ public:
         return visible;
     }
     void setChangeCallback(std::function<void()> callback) { changeCallback=std::move(callback); }
+    void setSelectionCallback(std::function<void(int)> callback) { selectionCallback=std::move(callback); }
+    void notifySelection() { if(selectionCallback) selectionCallback(checkedRow()); }
     int visibleServiceCount() const { int count=0; for(int row=0;row<rowCount();++row) if(!isRowHidden(row)) ++count; return count; }
     int serviceCount() const { return serviceRecords.size(); }
     int serviceCountWithStatus(const QString &status) const { int count=0; for(const ServiceRecord &record:serviceRecords) if(record.status==status) ++count; return count; }
@@ -745,14 +929,14 @@ public:
         const QString needle=query.trimmed();
         for(int row=0;row<rowCount();++row) {
             const ServiceRecord &r=serviceRecords[row];
-            const QString haystack=(r.id+" "+r.title+" "+r.type+" "+r.status+" "+r.stationCode+" "+r.stationName+" "+r.assignee).toCaseFolded();
+            const QString haystack=(r.title+" "+r.type+" "+r.status+" "+r.stationCode+" "+r.stationName+" "+r.assignee).toCaseFolded();
             const bool matchesText=needle.isEmpty() || haystack.contains(needle.toCaseFolded());
             const bool matchesType=type=="All Types" || r.type==type;
             const bool matchesStation=station=="All Stations" || r.stationCode==station;
             const bool matchesStatus=status=="All Statuses" || r.status==status;
             setRowHidden(row,!(matchesText&&matchesType&&matchesStation&&matchesStatus));
         }
-        updateHeight(); viewport()->update();
+        updateHeight(); viewport()->update(); notifySelection();
     }
     void animateRows(int delayMs,int stepMs) {
         auto *delegate=static_cast<ServiceDelegate *>(itemDelegate());
@@ -804,14 +988,14 @@ public:
         };
         auto lessForColumn=[column,priorityValue](const ServiceRecord &left,const ServiceRecord &right) {
             switch(column) {
-            case 1: return left.id.compare(right.id,Qt::CaseInsensitive)<0;
-            case 2: return left.title.compare(right.title,Qt::CaseInsensitive)<0;
-            case 3: return left.type.compare(right.type,Qt::CaseInsensitive)<0;
-            case 4: return left.stationCode.compare(right.stationCode,Qt::CaseInsensitive)<0;
-            case 5: return left.assignee.compare(right.assignee,Qt::CaseInsensitive)<0;
-            case 6: return QDate::fromString(left.date,"MMM dd, yyyy")<QDate::fromString(right.date,"MMM dd, yyyy");
-            case 7: return priorityValue(left.priority)<priorityValue(right.priority);
-            case 8: return left.status.compare(right.status,Qt::CaseInsensitive)<0;
+            case 1: return left.title.compare(right.title,Qt::CaseInsensitive)<0;
+            case 2: return left.type.compare(right.type,Qt::CaseInsensitive)<0;
+            case 3: return left.stationCode.compare(right.stationCode,Qt::CaseInsensitive)<0;
+            case 4: return left.assignee.compare(right.assignee,Qt::CaseInsensitive)<0;
+            case 5: return QDate::fromString(left.date,"MMM dd, yyyy")<QDate::fromString(right.date,"MMM dd, yyyy");
+            case 6: return priorityValue(left.priority)<priorityValue(right.priority);
+            case 7: return left.status.compare(right.status,Qt::CaseInsensitive)<0;
+            case 8: return left.unitPrice<right.unitPrice;
             default: return false;
             }
         };
@@ -828,24 +1012,24 @@ public:
     }
 protected:
     void resizeEvent(QResizeEvent *event) override {
-        QTableWidget::resizeEvent(event); const int widths[]{42,86,190,116,108,130,152,88,112,56};
+        QTableWidget::resizeEvent(event); const int widths[]{42,190,116,108,130,152,88,112,104,56};
         int total=0; for(int n:widths) total+=n; int extra=qMax(0,viewport()->width()-total);
-        for(int c=0;c<10;++c) setColumnWidth(c,widths[c]+(c==2||c==4||c==5||c==6?extra/4:0));
+        for(int c=0;c<10;++c) setColumnWidth(c,widths[c]+(c==1||c==3||c==4||c==5?extra/4:0));
         updateHeight();
     }
 private:
     void populateRow(int row) {
         const ServiceRecord &record=serviceRecords[row];
-        const QString values[]{"",record.id,record.title,record.type,record.stationCode+"\n"+record.stationName,record.assignee,record.date+"\n"+record.startTime+" - "+record.endTime,record.priority,record.status,""};
+        const QString values[]{"",record.title,record.type,record.stationCode+"\n"+record.stationName,record.assignee,record.date+"\n"+record.startTime+" - "+record.endTime,record.priority,record.status,priceText(record.unitPrice),""};
         for(int column=0;column<10;++column) {
             auto *item=new QTableWidgetItem(values[column]);
             if(column==0) { item->setCheckState(Qt::Unchecked); item->setFlags(Qt::ItemIsEnabled); }
-            if(column==5) item->setToolTip(record.assignee);
+            if(column==4) item->setToolTip(record.assignee);
             setItem(row,column,item);
         }
     }
     void updateHeight() {
-        int total=0,visible=0; const int widths[]{42,86,171,122,116,139,155,88,112,56}; for(int n:widths) total+=n;
+        int total=0,visible=0; const int widths[]{42,171,122,116,139,155,88,112,104,56}; for(int n:widths) total+=n;
         for(int row=0;row<rowCount();++row) if(!isRowHidden(row)) ++visible;
         int h=40+visible*42+4+(viewport()->width()<total?14:0); if(height()!=h) setFixedHeight(h);
     }
@@ -959,14 +1143,109 @@ public:
         for(const auto &r:serviceRecords) {
             if(!finishedLate(r)) continue;
             const QString delay=r.status=="Overdue"?QString("Overdue"):gapText(actualMinutes(r)-plannedMinutes(r))+" late";
-            lateRows.append({r.id,r.title,r.type,r.stationCode,r.assignee,delay});
+            lateRows.append({r.title,r.type,r.stationCode,r.assignee,delay});
         }
         if(lateRows.isEmpty()) root->addWidget(text("No late service. Every completed service finished on time.","statsCaption"));
-        else root->addWidget(makeTable({"ID","Service","Type","Station","Assignee","Delay"},lateRows,this),1);
+        else root->addWidget(makeTable({"Service","Type","Station","Assignee","Delay"},lateRows,this),1);
         if(lateRows.isEmpty()) root->addStretch(1);
 
         auto *footer=new QHBoxLayout;
         footer->addWidget(text("A service is late when it is Overdue, or Completed after its planned end time.","statsFootnote"),1);
+        auto *close=button("Close","",false); close->setMinimumWidth(112); connect(close,&QPushButton::clicked,this,&QDialog::accept);
+        footer->addWidget(close); root->addLayout(footer);
+    }
+};
+
+// Cost control (innovative function): cost per type and per month, comparison of each service
+// with the average of its type, and flagging of the services whose price is unusually high.
+class ServiceCostDialog final : public QDialog {
+    static QTableWidget *makeTable(const QStringList &headers,const QVector<QStringList> &rows,QWidget *parent) {
+        auto *table=new QTableWidget(rows.size(),headers.size(),parent);
+        table->setHorizontalHeaderLabels(headers);
+        table->verticalHeader()->hide(); table->setShowGrid(false); table->setAlternatingRowColors(true);
+        table->setSelectionMode(QAbstractItemView::NoSelection); table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        table->setFocusPolicy(Qt::NoFocus);
+        table->setStyleSheet("QTableWidget{background:#fff;alternate-background-color:#f6faff;border:1px solid #dfeaf7;border-radius:10px;font-size:14px;color:#17294f;}"
+                             "QHeaderView::section{background:#eef4fc;color:#38507c;font-weight:700;font-size:13px;border:none;padding:8px;}"
+                             "QTableWidget::item{padding:6px;}");
+        table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        for(int r=0;r<rows.size();++r) {
+            table->setRowHeight(r,38);
+            for(int c=0;c<rows[r].size();++c) table->setItem(r,c,new QTableWidgetItem(rows[r][c]));
+        }
+        return table;
+    }
+public:
+    explicit ServiceCostDialog(QWidget *parent):QDialog(parent) {
+        setObjectName("serviceStatisticsDialog");
+        setWindowTitle("Cost Analysis — SkySense");
+        setMinimumSize(980,640); resize(1100,760);
+        QFile stylesheet(":/styles/services.qss");
+        if(stylesheet.open(QIODevice::ReadOnly)) setStyleSheet(QString::fromUtf8(stylesheet.readAll()));
+        auto *root=new QVBoxLayout(this); root->setContentsMargins(24,20,24,20); root->setSpacing(12);
+        root->addWidget(text("Cost Analysis","statsTitle"));
+        root->addWidget(text("Where the money goes: cost by type and by month, and services priced above the usual for their type.","statsSubtitle"));
+
+        double total=0.0; for(const auto &r:serviceRecords) total+=r.unitPrice;
+        const int count=serviceRecords.size();
+        auto *kpis=new QHBoxLayout; kpis->setSpacing(12);
+        auto addKpi=[&](const QString &label,const QString &value) {
+            auto *panel=new QFrame; panel->setObjectName("serviceStatisticsPanel");
+            auto *l=new QVBoxLayout(panel); l->setContentsMargins(20,14,20,14); l->setSpacing(2);
+            l->addWidget(text(label,"smallMuted")); l->addWidget(text(value,"statsChartTitle"));
+            kpis->addWidget(panel,1);
+        };
+
+        const QStringList types{"Maintenance","Calibration","Inspection","Repair","Connectivity","Software"};
+        QVector<QStringList> typeRows; QString topType; double topCost=-1.0;
+        QHash<QString,double> typeAverage;
+        for(const QString &type:types) {
+            int n=0; double sum=0.0;
+            for(const auto &r:serviceRecords) if(r.type==type) { ++n; sum+=r.unitPrice; }
+            if(n>0) typeAverage[type]=sum/n;
+            if(sum>topCost && n>0) { topCost=sum; topType=type; }
+            typeRows.append({type,QString::number(n),priceText(sum),n>0?priceText(sum/n):QString("—"),
+                             total>0?QString("%1%").arg(qRound(sum*100.0/total)):QString("—")});
+        }
+        addKpi("Total cost",priceText(total));
+        addKpi("Average cost per service",count>0?priceText(total/count):QString("—"));
+        addKpi("Most expensive type",topCost>0?QString("%1 (%2)").arg(topType,priceText(topCost)):QString("—"));
+        root->addLayout(kpis);
+
+        // cost by month (chronological)
+        QMap<QString,QPair<int,double>> months; QMap<QString,QString> monthLabel;
+        for(const auto &r:serviceRecords) {
+            const QDate d=QDate::fromString(r.date,"MMM dd, yyyy");
+            const QString key=d.isValid()?d.toString("yyyy-MM"):QString("9999");
+            monthLabel[key]=d.isValid()?QLocale(QLocale::English).toString(d,"MMMM yyyy"):QString("Unknown date");
+            months[key].first+=1; months[key].second+=r.unitPrice;
+        }
+        QVector<QStringList> monthRows;
+        for(auto it=months.begin();it!=months.end();++it) monthRows.append({monthLabel[it.key()],QString::number(it.value().first),priceText(it.value().second)});
+
+        auto *tables=new QHBoxLayout; tables->setSpacing(14);
+        auto *left=new QVBoxLayout; left->addWidget(text("Cost by service type","formSectionTitle"));
+        auto *byType=makeTable({"Type","Services","Total cost","Average","Share"},typeRows,this); byType->setMinimumHeight(40+types.size()*38+6); left->addWidget(byType); left->addStretch();
+        auto *right=new QVBoxLayout; right->addWidget(text("Cost by month","formSectionTitle"));
+        auto *byMonth=makeTable({"Month","Services","Total cost"},monthRows,this); byMonth->setMinimumHeight(40+qMax(1,int(monthRows.size()))*38+6); right->addWidget(byMonth); right->addStretch();
+        tables->addLayout(left,3); tables->addLayout(right,2); root->addLayout(tables);
+
+        // anomalies: price more than 50% above the average of the OTHER services of the same type
+        root->addWidget(text("Unusually expensive services (flagged)","formSectionTitle"));
+        QVector<QStringList> flagged;
+        for(const auto &r:serviceRecords) {
+            double sum=0.0; int n=0;
+            for(const auto &o:serviceRecords) if(&o!=&r && o.type==r.type) { sum+=o.unitPrice; ++n; }
+            if(n==0) continue;
+            const double avg=sum/n;
+            if(avg>0 && r.unitPrice>avg*1.5)
+                flagged.append({r.title,r.type,r.stationCode,priceText(r.unitPrice),priceText(avg),QString("+%1%").arg(qRound((r.unitPrice/avg-1.0)*100.0))});
+        }
+        if(flagged.isEmpty()) { root->addWidget(text("No unusual cost. Every service is priced close to the average of its type.","statsCaption")); root->addStretch(1); }
+        else root->addWidget(makeTable({"Service","Type","Station","Price","Type average","Above average"},flagged,this),1);
+
+        auto *footer=new QHBoxLayout;
+        footer->addWidget(text("A service is flagged when its price is more than 50% above the average price of the other services of the same type.","statsFootnote"),1);
         auto *close=button("Close","",false); close->setMinimumWidth(112); connect(close,&QPushButton::clicked,this,&QDialog::accept);
         footer->addWidget(close); root->addLayout(footer);
     }
@@ -1009,6 +1288,9 @@ public:
         auto *performance=button("Performance","clock",false); performance->setObjectName("servicePerformanceAction");
         QObject::connect(performance,&QPushButton::clicked,this,[this]() { ServicePerformanceDialog dialog(this); dialog.exec(); });
         footer->addWidget(performance);
+        auto *costs=button("Cost Analysis","clock",false); costs->setObjectName("serviceCostAction");
+        QObject::connect(costs,&QPushButton::clicked,this,[this]() { ServiceCostDialog dialog(this); dialog.exec(); });
+        footer->addWidget(costs);
         auto *close=button("Close","",false); close->setMinimumWidth(112); QObject::connect(close,&QPushButton::clicked,this,&QDialog::accept); footer->addWidget(close);
         root->addLayout(footer);
     }
@@ -1045,7 +1327,7 @@ public:
         tools->addWidget(all); tools->addWidget(none); tools->addStretch(1); tools->addWidget(counter);
         root->addLayout(tools);
         list=new QTableWidget(records.size(),6,this);
-        list->setHorizontalHeaderLabels({"","ID","Service","Station","Priority","Status"});
+        list->setHorizontalHeaderLabels({"","Service","Station","Priority","Status","Price"});
         list->verticalHeader()->hide(); list->setShowGrid(false); list->setAlternatingRowColors(true);
         list->setSelectionMode(QAbstractItemView::NoSelection); list->setEditTriggers(QAbstractItemView::NoEditTriggers);
         list->setFocusPolicy(Qt::NoFocus);
@@ -1053,13 +1335,13 @@ public:
                             "QHeaderView::section{background:#eef4fc;color:#38507c;font-weight:700;font-size:13px;border:none;padding:8px;}"
                             "QTableWidget::item{padding:6px;}");
         auto *header=list->horizontalHeader(); header->setSectionResizeMode(QHeaderView::ResizeToContents);
-        header->setSectionResizeMode(2,QHeaderView::Stretch); header->setSectionResizeMode(3,QHeaderView::Stretch);
+        header->setSectionResizeMode(1,QHeaderView::Stretch); header->setSectionResizeMode(2,QHeaderView::Stretch);
         header->setStretchLastSection(false);
         for(int r=0;r<records.size();++r) {
             const auto &rec=records[r];
             auto *check=new QTableWidgetItem; check->setFlags(Qt::ItemIsEnabled|Qt::ItemIsUserCheckable); check->setCheckState(Qt::Unchecked);
             list->setItem(r,0,check);
-            const QStringList cols{rec.id,rec.title,rec.stationCode+" — "+rec.stationName,rec.priority,rec.status};
+            const QStringList cols{rec.title,rec.stationCode+" — "+rec.stationName,rec.priority,rec.status,priceText(rec.unitPrice)};
             for(int c=0;c<cols.size();++c) { auto *it=new QTableWidgetItem(cols[c]); it->setFlags(Qt::ItemIsEnabled); list->setItem(r,c+1,it); }
             list->setRowHeight(r,40);
         }
@@ -1095,14 +1377,16 @@ QWidget *formField(const QString &title,QWidget *control,bool required=true)
 bool confirmDeleteService(QWidget *parent,const ServiceRecord &record);
 
 class AddServiceDialog final : public QDialog {
-    QLineEdit *idEdit=nullptr,*titleEdit=nullptr;
+    QString serviceId;   // generated automatically, never shown to the user
+    QLineEdit *titleEdit=nullptr;
+    QDoubleSpinBox *priceSpin=nullptr;
     QComboBox *typeCombo=nullptr,*stationCombo=nullptr,*priorityCombo=nullptr,*statusCombo=nullptr;
     AssigneePicker *assigneeCombo=nullptr;
     QDateEdit *dateEdit=nullptr;
     QTimeEdit *startEdit=nullptr,*endEdit=nullptr;
     QTimeEdit *actualEndEdit=nullptr;
     QLabel *durationPreview=nullptr;
-    double keptQuantity=1.0,keptUnitPrice=0.0;   // not shown in the form; kept as stored in Oracle
+    double keptQuantity=1.0;   // not shown in the form; kept as stored in Oracle
     QTextEdit *descriptionEdit=nullptr;
     QLabel *descriptionCount=nullptr,*stationCodePreview=nullptr,*stationNamePreview=nullptr,*datePreview=nullptr,*timePreview=nullptr;
     QVBoxLayout *checklistLayout=nullptr;
@@ -1114,7 +1398,8 @@ class AddServiceDialog final : public QDialog {
 public:
     explicit AddServiceDialog(QWidget *parent=nullptr,const ServiceRecord *existing=nullptr):QDialog(parent),editingMode(existing!=nullptr) {
         setObjectName("addServiceDialog");
-        if(existing) { keptQuantity=existing->quantity; keptUnitPrice=existing->unitPrice; }
+        if(existing) keptQuantity=existing->quantity;
+        serviceId=existing?existing->id:nextServiceId();
         setWindowTitle(editingMode?"Edit Service — SkySense":"Add Service — SkySense");
         setWindowModality(Qt::WindowModal);
         setWindowFlags(Qt::Dialog|Qt::WindowTitleHint|Qt::WindowCloseButtonHint);
@@ -1147,8 +1432,6 @@ public:
         headingCopy->addWidget(text(editingMode?"Edit Service":"Add Service","dialogTitle"));
         headingCopy->addWidget(text(editingMode?"Update the details of this field service.":"Register and schedule a new field service.","dialogSubtitle"));
         heading->addLayout(headingCopy,1);
-        // The service ID is typed by the user in the small box next to "Service details" (see below).
-        idEdit=new QLineEdit(existing?existing->id:QString());
         root->addLayout(heading);
 
         auto *divider=new QFrame;
@@ -1169,15 +1452,6 @@ public:
         {
             auto *titleRow=new QHBoxLayout; titleRow->setContentsMargins(0,0,0,0); titleRow->setSpacing(10);
             titleRow->addWidget(text("Service details","serviceCardTitle")); titleRow->addStretch();
-            titleRow->addWidget(text("ID","smallMuted"));
-            idEdit->setObjectName("serviceIdBox");
-            idEdit->setPlaceholderText("Enter ID");
-            idEdit->setMaxLength(30);
-            idEdit->setFixedSize(150,38);
-            idEdit->setReadOnly(editingMode);   // the ID is the key of the service: it cannot change when editing
-            // letters, digits, "-" and "_" only
-            idEdit->setValidator(new QRegularExpressionValidator(QRegularExpression(QStringLiteral("[A-Za-z0-9_-]*")),idEdit));
-            titleRow->addWidget(idEdit);
             cardLayout->addLayout(titleRow);
         }
         cardLayout->addWidget(text(editingMode?"Review and update the service assignment, schedule, and status.":"Choose the service type, station, schedule, and status.","dialogSubtitle"));
@@ -1186,10 +1460,22 @@ public:
         detailsGrid->setContentsMargins(0,6,0,0);
         detailsGrid->setHorizontalSpacing(18);
         detailsGrid->setVerticalSpacing(14);
-        titleEdit=new QLineEdit;
-        titleEdit->setPlaceholderText("Enter service title");
-        // Letters (including accented ones) and spaces only: no digits, no symbols such as @ - + / %
-        titleEdit->setValidator(new QRegularExpressionValidator(QRegularExpression(QStringLiteral("[\\p{L} ]*")),titleEdit));
+        // The title is TYPED by the user. While typing: only letters / single spaces are accepted,
+        // stretched letters are removed, and matching service titles are suggested.
+        titleEdit=new QLineEdit; titleEdit->setFixedHeight(48); titleEdit->setMaxLength(60);
+        titleEdit->setPlaceholderText("Type the service title (letters only)");
+        {
+            auto *completer=new QCompleter(serviceTitleSuggestions(),titleEdit);
+            completer->setCaseSensitivity(Qt::CaseInsensitive); completer->setFilterMode(Qt::MatchContains);
+            completer->setCompletionMode(QCompleter::PopupCompletion); completer->setMaxVisibleItems(6);
+            completer->popup()->setStyleSheet("QListView{background:white;border:1px solid #c9def7;color:#091b40;padding:4px;} QListView::item{padding:6px 10px;} QListView::item:selected{background:#0785ff;color:white;}");
+            titleEdit->setCompleter(completer);
+            connect(titleEdit,&QLineEdit::textEdited,this,[this](const QString &typed) {
+                const int cursor=titleEdit->cursorPosition();
+                const QString cleaned=cleanServiceTitle(typed);
+                if(cleaned!=typed) { titleEdit->setText(cleaned); titleEdit->setCursorPosition(cleanServiceTitle(typed.left(cursor)).size()); }
+            });
+        }
         typeCombo=selector({"Maintenance","Calibration","Inspection","Repair","Connectivity","Software"});
         stationCombo=selector({"Select station"});
         for(const auto &station:serviceStationChoices) {
@@ -1208,14 +1494,21 @@ public:
         statusCombo=selector({"Scheduled","In Progress","Completed","Overdue"});
         actualEndEdit=new QTimeEdit(QTime(10,0)); actualEndEdit->setDisplayFormat("HH:mm"); actualEndEdit->setFixedHeight(48);
         durationPreview=text(QString(),"statsTotal"); durationPreview->setWordWrap(false);
+        // Price in Tunisian dinar: type it or use the arrows to increase / decrease.
+        priceSpin=new QDoubleSpinBox; priceSpin->setRange(0.0,99999999.99); priceSpin->setDecimals(2); priceSpin->setSingleStep(5.0);
+        priceSpin->setSuffix(" DT"); priceSpin->setFixedHeight(48); priceSpin->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+        priceSpin->setLocale(QLocale(QLocale::English,QLocale::UnitedStates)); priceSpin->setGroupSeparatorShown(false);
+        priceSpin->setValue(existing?existing->unitPrice:0.0);
         if(existing) {
-            titleEdit->setText(existing->title);
+            titleEdit->setText(cleanServiceTitle(existing->title));
             typeCombo->setCurrentText(existing->type);
             for(int i=1;i<stationCombo->count();++i) if(stationCombo->itemData(i,Qt::UserRole).toString()==existing->stationCode) stationCombo->setCurrentIndex(i);
             {
                 QVector<int> ids=existing->personnelIds;
                 if(ids.isEmpty() && existing->personnelId>0) ids.append(existing->personnelId);
-                assigneeCombo->setCheckedIds(ids);
+                // staff are matched by NAME (ids of older services may not match the Staff page)
+                if(!existing->assigneeList().isEmpty()) assigneeCombo->setCheckedNames(existing->assigneeList());
+                else assigneeCombo->setCheckedIds(ids);
             }
             const QDate savedDate=QDate::fromString(existing->date,"MMM dd, yyyy"); if(savedDate.isValid()) dateEdit->setDate(savedDate);
             const QTime savedStart=QTime::fromString(existing->startTime,"HH:mm"); if(savedStart.isValid()) startEdit->setTime(savedStart);
@@ -1226,7 +1519,13 @@ public:
             actualEndEdit->setTime(savedActual.isValid()?savedActual:endEdit->time());
         }
         detailsGrid->addWidget(formField("Title",titleEdit),0,0);
+        // a suggested title also fills its Type (the user can still change the Type afterwards)
+        connect(titleEdit,&QLineEdit::textChanged,this,[this](const QString &typed) {
+            for(const auto &suggestion:serviceSuggestions())
+                if(suggestion.title.compare(typed.trimmed(),Qt::CaseInsensitive)==0) { typeCombo->setCurrentText(suggestion.type); break; }
+        });
         detailsGrid->addWidget(formField("Type",typeCombo),0,1);
+        detailsGrid->addWidget(formField("Price (DT)",priceSpin),0,2);
         detailsGrid->addWidget(formField("Station",stationCombo),1,0);
         detailsGrid->addWidget(formField("Assignees",assigneeCombo),1,1);
         detailsGrid->addWidget(formField("Scheduled Date",dateEdit),2,0);
@@ -1365,8 +1664,8 @@ public:
 
     ServiceRecord service() const {
         ServiceRecord record;
-        record.id=idEdit->text().trimmed();
-        record.title=titleEdit->text().trimmed();
+        record.id=serviceId;
+        record.title=cleanServiceTitle(titleEdit->text()).trimmed();
         record.type=typeCombo->currentText();
         record.stationCode=stationCombo->currentData(Qt::UserRole).toString();
         record.stationName=stationCombo->currentData(Qt::UserRole+1).toString();
@@ -1382,7 +1681,7 @@ public:
         record.description=descriptionEdit->toPlainText();
         record.checklist=checklistItems;
         for(const QCheckBox *check:checklistChecks) record.checklistDone.append(check&&check->isChecked());
-        record.quantity=keptQuantity; record.unitPrice=keptUnitPrice;
+        record.quantity=keptQuantity; record.unitPrice=priceSpin->value();
         record.actualEndTime=statusCombo->currentText()=="Completed"?actualEndEdit->time().toString("HH:mm"):QString();
         return record;
     }
@@ -1435,12 +1734,7 @@ private:
         addChecklistButton->setText(count<3?"Add checklist item": "Maximum of 3 checklist tasks");
     }
     void createService() {
-        if(idEdit->text().trimmed().isEmpty()) { QMessageBox::warning(this,"Service ID required","Enter an ID for this service."); idEdit->setFocus(); return; }
-        if(!editingMode) {
-            for(const auto &record:serviceRecords) if(record.id.compare(idEdit->text().trimmed(),Qt::CaseInsensitive)==0) { QMessageBox::warning(this,"ID already used","A service with this ID already exists. Enter a different ID."); idEdit->setFocus(); return; }
-        }
-        if(titleEdit->text().trimmed().isEmpty()) { QMessageBox::warning(this,"Service title required","Enter a title for this service."); titleEdit->setFocus(); return; }
-        if(!QRegularExpression(QStringLiteral("^[\\p{L} ]+$")).match(titleEdit->text().trimmed()).hasMatch()) { QMessageBox::warning(this,"Invalid service title","The title can only contain letters and spaces."); titleEdit->setFocus(); return; }
+        if(!isValidServiceTitle(cleanServiceTitle(titleEdit->text()).trimmed())) { QMessageBox::warning(this,"Service title required","Type a title for this service: at least 3 letters, no numbers and no special characters."); titleEdit->setFocus(); return; }
         if(stationCombo->currentIndex()==0) { QMessageBox::warning(this,"Station required","Select a weather station for this service."); stationCombo->setFocus(); return; }
         if(assigneeCombo->checkedIds().isEmpty()) { QMessageBox::warning(this,"Assignee required","Select at least one staff member to assign this service to."); assigneeCombo->setFocus(); return; }
         if(endEdit->time()<=startEdit->time()) { QMessageBox::warning(this,"Schedule time invalid","End time must be later than start time."); endEdit->setFocus(); return; }
@@ -1544,8 +1838,8 @@ public:
             layout->addWidget(text(value.isEmpty()?"—":value,"smallValue"));
             grid->addWidget(block,row,col,1,span);
         };
-        addValue("Service ID",record.id,0,0);
-        addValue("Title",record.title,0,1);
+        addValue("Title",record.title,0,0);
+        addValue("Price",priceText(record.unitPrice),0,1);
         addValue("Type",record.type,1,0);
         addValue("Station",record.stationCode+" — "+record.stationName,1,1);
         addValue(record.personnelIds.size()>1?"Assignees":"Assignee",record.assignee,2,0,2);
@@ -1687,36 +1981,62 @@ bool confirmDeleteService(QWidget *parent,const ServiceRecord &record)
     overlay->deleteLater();
     return confirmed;
 }
-QWidget *detailInfo()
+// The 4 panels of "Service completion summary". With a record they show its saved details,
+// without one (nothing selected) they show the empty text.
+QWidget *detailInfo(const ServiceRecord *r=nullptr)
 {
     auto *box=new QWidget; auto *v=new QVBoxLayout(box); v->setContentsMargins(0,0,0,0); v->setSpacing(5);
     v->addWidget(text("Service Details","detailTitle"));
-    const QStringList fields{"Service ID|—","Type|—","Station|—","Scheduled|—","Assigned To|—","Priority|—"};
-    for(const auto &field:fields) { auto *row=new QHBoxLayout; row->addWidget(text(field.section('|',0,0),"smallMuted")); row->addStretch(); row->addWidget(text(field.section('|',1,1),"smallValue")); v->addLayout(row); }
-    v->addWidget(text("Choose a service to view its saved details.","recommendationCopy")); return box;
-}
-
-QWidget *checklist()
-{
-    auto *box=new QWidget; auto *v=new QVBoxLayout(box); v->setContentsMargins(0,0,0,0); v->setSpacing(7); v->addWidget(text("Service Checklist","detailTitle"));
-    v->addWidget(text("No service selected.","recommendationCopy")); return box;
-}
-
-QWidget *timeline()
-{
-    auto *box=new QWidget; auto *v=new QVBoxLayout(box); v->setContentsMargins(0,0,0,0); v->setSpacing(7); v->addWidget(text("Completion Summary","detailTitle"));
-    auto *headline=text("No completion data selected","smallValue"); v->addWidget(headline);
-    v->addWidget(text("Select a service to review its saved checklist and status.","smallMuted"));
-    const QStringList items{"Completed tasks|—","Pending tasks|—","Current status|—","Planned duration|—"};
-    for(const QString &item:items) { auto *row=new QHBoxLayout; row->addWidget(text(item.section('|',0,0),"smallMuted")); row->addStretch(); row->addWidget(text(item.section('|',1,1),"smallValue")); v->addLayout(row); }
+    QVector<QPair<QString,QString>> fields;
+    if(r) fields={{"Title",r->title},{"Type",r->type},{"Station",r->stationCode+" — "+r->stationName},
+                  {"Scheduled",r->date+"  "+r->startTime+" - "+r->endTime},
+                  {r->personnelIds.size()>1?"Assigned To (all)":"Assigned To",r->assignee},
+                  {"Priority",r->priority},{"Price",priceText(r->unitPrice)}};
+    else fields={{"Title","—"},{"Type","—"},{"Station","—"},{"Scheduled","—"},{"Assigned To","—"},{"Priority","—"},{"Price","—"}};
+    for(const auto &field:fields) {
+        auto *row=new QHBoxLayout; row->addWidget(text(field.first,"smallMuted")); row->addStretch();
+        auto *value=text(field.second.isEmpty()?QString("—"):field.second,"smallValue"); value->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
+        row->addWidget(value,1); v->addLayout(row);
+    }
+    if(r && !r->description.trimmed().isEmpty()) { v->addWidget(text("Description","smallMuted")); v->addWidget(text(r->description,"smallValue")); }
+    if(!r) v->addWidget(text("Choose a service to view its saved details.","recommendationCopy"));
     v->addStretch(); return box;
 }
 
-QWidget *stationInfo()
+QWidget *checklist(const ServiceRecord *r=nullptr)
+{
+    auto *box=new QWidget; auto *v=new QVBoxLayout(box); v->setContentsMargins(0,0,0,0); v->setSpacing(7); v->addWidget(text("Service Checklist","detailTitle"));
+    if(!r) v->addWidget(text("No service selected.","recommendationCopy"));
+    else if(r->checklist.isEmpty()) v->addWidget(text("No checklist task.","recommendationCopy"));
+    else for(int i=0;i<r->checklist.size();++i) {
+        const bool done=i<r->checklistDone.size() && r->checklistDone[i];
+        auto *row=new QHBoxLayout; row->addWidget(new Glyph(done?"check":"clock",done?QColor("#16a864"):muted,18));
+        row->addWidget(text(r->checklist[i],"smallValue"),1); v->addLayout(row);
+    }
+    v->addStretch(); return box;
+}
+
+QWidget *timeline(const ServiceRecord *r=nullptr)
+{
+    auto *box=new QWidget; auto *v=new QVBoxLayout(box); v->setContentsMargins(0,0,0,0); v->setSpacing(7); v->addWidget(text("Completion Summary","detailTitle"));
+    int done=0,total=0;
+    if(r) { total=r->checklist.size(); for(int i=0;i<total;++i) if(i<r->checklistDone.size() && r->checklistDone[i]) ++done; }
+    v->addWidget(text(r?QString("%1 of %2 tasks completed").arg(done).arg(total):QString("No completion data selected"),"smallValue"));
+    if(!r) v->addWidget(text("Select a service to review its saved checklist and status.","smallMuted"));
+    QString planned=QString("—");
+    if(r) { QString t=durationText(plannedMinutes(*r)); if(!r->actualEndTime.isEmpty()) t+=QString("  (actual %1)").arg(durationText(actualMinutes(*r))); planned=t; }
+    const QVector<QPair<QString,QString>> items{{"Completed tasks",r?QString::number(done):"—"},{"Pending tasks",r?QString::number(total-done):"—"},
+                                               {"Current status",r?r->status:"—"},{"Planned duration",planned}};
+    for(const auto &item:items) { auto *row=new QHBoxLayout; row->addWidget(text(item.first,"smallMuted")); row->addStretch(); row->addWidget(text(item.second,"smallValue")); v->addLayout(row); }
+    v->addStretch(); return box;
+}
+
+QWidget *stationInfo(const ServiceRecord *r=nullptr)
 {
     auto *box=new QWidget; auto *v=new QVBoxLayout(box); v->setContentsMargins(0,0,0,0); v->setSpacing(5); v->addWidget(text("Station Information","detailTitle"));
-    v->addWidget(text("No station selected.","smallMuted"));
-    auto *link=button("View Station","external"); link->setProperty("link",true); v->addWidget(link,0,Qt::AlignLeft); v->addStretch(); return box;
+    if(!r) v->addWidget(text("No station selected.","smallMuted"));
+    else { v->addWidget(text(r->stationCode,"summaryStrong")); v->addWidget(text(r->stationName,"summaryText")); }
+    v->addStretch(); return box;
 }
 
 class ServicesPage final : public QWidget {
@@ -1731,7 +2051,7 @@ public:
     explicit ServicesPage(QWidget *parent):QWidget(parent) {
         setObjectName("servicesPage"); auto *outer=new QVBoxLayout(this); outer->setContentsMargins(0,0,0,0); outer->setSpacing(0);
         auto *top=card("topbar"); introWidgets.append(top); auto *bar=new QHBoxLayout(top); bar->setContentsMargins(28,10,24,10); bar->setSpacing(16);
-        globalSearch=search("Search services by ID, title, type, status, station, or assignee..."); globalSearch->setObjectName("serviceGlobalSearch"); globalSearch->setMaximumWidth(540); bar->addWidget(globalSearch,1); bar->addStretch();
+        globalSearch=search("Search services by title, type, status, station, or assignee..."); globalSearch->setObjectName("serviceGlobalSearch"); globalSearch->setMaximumWidth(540); bar->addWidget(globalSearch,1); bar->addStretch();
         bar->addWidget(new Glyph("calendar",navy,24));
         reportDatePicker=new ServiceReportDateEdit;
         reportDatePicker->setObjectName("serviceReportDatePicker");
@@ -1767,7 +2087,7 @@ public:
         }
         body->addWidget(metricsWidget);
 
-        auto *filtersWidget=new QWidget; introWidgets.append(filtersWidget); auto *filters=new QHBoxLayout(filtersWidget); filters->setContentsMargins(0,0,0,0); filters->setSpacing(10); filterSearch=search("Search by ID, title, type, status, station, or assignee..."); filters->addWidget(filterSearch,3);
+        auto *filtersWidget=new QWidget; introWidgets.append(filtersWidget); auto *filters=new QHBoxLayout(filtersWidget); filters->setContentsMargins(0,0,0,0); filters->setSpacing(10); filterSearch=search("Search by title, type, status, station, or assignee..."); filters->addWidget(filterSearch,3);
         typeFilter=selector({"All Types","Maintenance","Calibration","Inspection","Repair","Connectivity","Software"}); filters->addWidget(typeFilter,1);
         stationFilter=selector({"All Stations"});
         for(const auto &station:serviceStationChoices) stationFilter->addItem(station.code);
@@ -1812,6 +2132,7 @@ public:
         healthBox->addLayout(healthHead);
         detailGrid=new QGridLayout; detailGrid->setSpacing(14); detailPanels={detailInfo(),checklist(),timeline(),stationInfo()}; healthBox->addLayout(detailGrid); body->addWidget(details); body->addStretch(); scroll->setWidget(content);
         adapt();
+        serviceTable->setSelectionCallback([this](int row) { showDetails(row); });
     }
 protected:
     void resizeEvent(QResizeEvent *event) override { QWidget::resizeEvent(event); adapt(); }
@@ -1821,7 +2142,7 @@ protected:
             const QString message=serviceLoadError; serviceLoadError.clear();
             QTimer::singleShot(250,this,[this,message]() {
                 QMessageBox::warning(window(),"Services table not ready",
-                    "The Services list could not be loaded from Oracle (table SKYSENSE_SERVICES).\n"
+                    "The Services list could not be loaded from Oracle (table SERVICE).\n"
                     "Run service_sqlplus.sql once in SQL*Plus, then restart SkySense.\n\n"+message);
             });
         }
@@ -1866,20 +2187,29 @@ private:
         if(picker.exec()!=QDialog::Accepted) return;
         const QVector<ServiceRecord> records=picker.selected();
         if(records.isEmpty()) return;
-        QFileDialog dialog(window(),"Export services report",QDir::homePath()+"/SkySense_Services_"+QDate::currentDate().toString("yyyy-MM-dd")+".pdf","PDF document (*.pdf)");
+        // Each PDF is for one module: the person chooses who will read it.
+        const QStringList audiences{"Services management – full report with cost","Staff – who is assigned to each service",
+                                    "Maintenance – schedule, tasks and price","Stations – services per station"};
+        bool chosen=false;
+        const QString pick=QInputDialog::getItem(window(),"Export PDF for…","Which module will receive this PDF?",audiences,0,false,&chosen);
+        if(!chosen) return;
+        const int audienceIndex=audiences.indexOf(pick);
+        const PdfAudience audience=audienceIndex==1?PdfAudience::Staff:audienceIndex==2?PdfAudience::Maintenance:audienceIndex==3?PdfAudience::Stations:PdfAudience::General;
+        const QString suffix=audienceIndex==1?"_Staff":audienceIndex==2?"_Maintenance":audienceIndex==3?"_Stations":"";
+        QFileDialog dialog(window(),"Export services report",QDir::homePath()+"/SkySense_Services"+suffix+"_"+QDate::currentDate().toString("yyyy-MM-dd")+".pdf","PDF document (*.pdf)");
         dialog.setObjectName("serviceExportFileDialog"); dialog.setAcceptMode(QFileDialog::AcceptSave); dialog.setFileMode(QFileDialog::AnyFile);
         dialog.setDefaultSuffix("pdf"); dialog.setOption(QFileDialog::DontUseNativeDialog,true);
         if(dialog.exec()!=QDialog::Accepted||dialog.selectedFiles().isEmpty()) return;
         QString path=dialog.selectedFiles().first(); if(!path.endsWith(".pdf",Qt::CaseInsensitive)) path+=".pdf";
         QString error;
         const QDate reportDate=reportDatePicker?reportDatePicker->date():QDate::currentDate();
-        if(!writeServicesPdf(path,records,&error,reportDate)) {
+        if(!writeServicesPdf(path,records,&error,reportDate,audience)) {
             QMessageBox::critical(this,"Export failed",error);
             return;
         }
         QMessageBox result(window()); result.setWindowTitle("Services exported"); result.setIcon(QMessageBox::Information);
         result.setText(QString("%1 service record%2 exported successfully.").arg(records.size()).arg(records.size()==1?"":"s"));
-        result.setInformativeText(QString("Report date: %1\n%2").arg(reportDate.toString("dd MMM yyyy"),path));
+        result.setInformativeText(QString("For: %1\nReport date: %2\n%3").arg(audienceName(audience),reportDate.toString("dd MMM yyyy"),path));
         auto *open=result.addButton("Open PDF",QMessageBox::ActionRole); result.addButton(QMessageBox::Close); result.exec();
         if(result.clickedButton()==open&&!QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
             QMessageBox::information(this,"PDF saved","The report is saved at:\n"+path);
@@ -1984,6 +2314,15 @@ private:
         }
         ServiceStatisticsDialog dialog(byStatus,byType,byPriority,window());
         dialog.exec();
+    }
+    // Fills the "Service completion summary" panels with the selected service (row < 0 = nothing selected).
+    void showDetails(int row) {
+        if(!detailGrid || !serviceTable) return;
+        ServiceRecord record; const ServiceRecord *selected=nullptr;
+        if(row>=0 && row<serviceRecords.size()) { record=serviceTable->serviceAt(row); selected=&record; }
+        QWidget *fresh[]{detailInfo(selected),checklist(selected),timeline(selected),stationInfo(selected)};
+        for(int i=0;i<4;++i) { detailGrid->removeWidget(detailPanels[i]); detailPanels[i]->deleteLater(); detailPanels[i]=fresh[i]; }
+        detailColumns=0; adapt();
     }
     void adapt() {
         if(!detailGrid) return;

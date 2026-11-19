@@ -1,113 +1,194 @@
--- SkySense - SERVICE module (SQL*Plus)
--- Run once:  sqlplus SKYSENSE/sky123@localhost:1521/XEPDB1
---            SQL> @service_sqlplus.sql
--- Safe to run again: the table is only created if it does not exist yet.
-
+-- SkySense SERVICE schema from the supplied diagram, plus screen-only fields
+-- for station, schedule times and checklist details.
 SET LINESIZE 220
 SET PAGESIZE 100
 SET SERVEROUTPUT ON
 
+DECLARE n NUMBER;
+BEGIN
+  SELECT COUNT(*) INTO n FROM USER_TABLES WHERE TABLE_NAME = 'SERVICE';
+  IF n = 0 THEN
+    EXECUTE IMMEDIATE 'CREATE TABLE SERVICE (
+      ID_SERVICE NUMBER(10) NOT NULL,
+      TITRE VARCHAR2(150 BYTE) NOT NULL,
+      TYPE_SERVICE VARCHAR2(50 BYTE),
+      DESCRIPTION CLOB,
+      DATE_PREVUE TIMESTAMP,
+      DUREE_ESTIMEE NUMBER(6),
+      DUREE_REELLE NUMBER(6),
+      PRIORITE VARCHAR2(20 BYTE),
+      STATUT VARCHAR2(30 BYTE),
+      PRIX NUMBER(10,2),
+      CONSTRAINT PK_SERVICE PRIMARY KEY (ID_SERVICE))';
+    DBMS_OUTPUT.PUT_LINE('SERVICE created.');
+  ELSE
+    DBMS_OUTPUT.PUT_LINE('SERVICE already exists.');
+  END IF;
+END;
+/
+
 DECLARE
+  PROCEDURE add_col(p_name VARCHAR2, p_def VARCHAR2) IS n NUMBER;
+  BEGIN
+    SELECT COUNT(*) INTO n FROM USER_TAB_COLUMNS WHERE TABLE_NAME='SERVICE' AND COLUMN_NAME=p_name;
+    IF n=0 THEN EXECUTE IMMEDIATE 'ALTER TABLE SERVICE ADD ('||p_name||' '||p_def||')'; END IF;
+  END;
+BEGIN
+  -- Diagram columns (supports tables created by an earlier version too).
+  add_col('TITRE','VARCHAR2(150 BYTE)');
+  add_col('TYPE_SERVICE','VARCHAR2(50 BYTE)');
+  add_col('DESCRIPTION','CLOB');
+  add_col('DATE_PREVUE','TIMESTAMP');
+  add_col('DUREE_ESTIMEE','NUMBER(6)');
+  add_col('DUREE_REELLE','NUMBER(6)');
+  add_col('PRIORITE','VARCHAR2(20 BYTE)');
+  add_col('STATUT','VARCHAR2(30 BYTE)');
+  add_col('PRIX','NUMBER(10,2) DEFAULT 0');
+  -- Extra fields displayed by this application.
+  add_col('STATION_CODE','VARCHAR2(30 BYTE)');
+  add_col('STATION_NAME','VARCHAR2(120 BYTE)');
+  add_col('ASSIGNEE','VARCHAR2(120 BYTE)');
+  add_col('START_TIME','VARCHAR2(8 BYTE)');
+  add_col('END_TIME','VARCHAR2(8 BYTE)');
+  add_col('ACTUAL_END_TIME','VARCHAR2(8 BYTE)');
+  add_col('CHECKLIST_TEXT','CLOB');
+  add_col('CHECKLIST_DONE','CLOB');
+  add_col('STATION_ID','NUMBER(10)');
+  add_col('PERSONNEL_ID','NUMBER(10)');
+END;
+/
+
+DECLARE n NUMBER;
+BEGIN
+  SELECT COUNT(*) INTO n FROM USER_TABLES WHERE TABLE_NAME='AFFECTER';
+  IF n=0 THEN
+    EXECUTE IMMEDIATE 'CREATE TABLE AFFECTER (
+      ID_PERSONNEL NUMBER(10) NOT NULL,
+      ID_SERVICE NUMBER(10) NOT NULL,
+      CONSTRAINT PK_AFFECTER PRIMARY KEY (ID_PERSONNEL, ID_SERVICE),
+      CONSTRAINT FK_AFFECTER_SERVICE FOREIGN KEY (ID_SERVICE)
+        REFERENCES SERVICE (ID_SERVICE) ON DELETE CASCADE,
+      CONSTRAINT FK_AFFECTER_PERSONNEL FOREIGN KEY (ID_PERSONNEL)
+        REFERENCES PERSONNEL (ID_PERSONNEL))';
+  END IF;
+END;
+/
+
+-- The sample staff names are the ones shown in the Staff list. Synthetic CIN
+-- values are explicitly marked DEMO; replace them with real personnel records
+-- if this database is used beyond the demo.
+DECLARE
+  v_next NUMBER;
+  PROCEDURE add_assignee(p_first VARCHAR2,p_last VARCHAR2) IS
     n NUMBER;
-BEGIN
-    SELECT COUNT(*) INTO n FROM USER_TABLES WHERE TABLE_NAME = 'SKYSENSE_SERVICES';
-    IF n = 0 THEN
-        EXECUTE IMMEDIATE '
-        CREATE TABLE SKYSENSE_SERVICES (
-            SERVICE_ID       VARCHAR2(30 CHAR)  NOT NULL,
-            TITLE            VARCHAR2(150 CHAR) NOT NULL,
-            SERVICE_TYPE     VARCHAR2(50 CHAR),
-            STATION_CODE     VARCHAR2(30 CHAR),
-            STATION_NAME     VARCHAR2(120 CHAR),
-            ASSIGNEE         VARCHAR2(120 CHAR),
-            SERVICE_DATE     DATE,
-            START_TIME       VARCHAR2(8 CHAR),
-            END_TIME         VARCHAR2(8 CHAR),
-            PRIORITY         VARCHAR2(10 CHAR),
-            STATUS           VARCHAR2(20 CHAR),
-            DESCRIPTION_TEXT CLOB,
-            CHECKLIST_TEXT   CLOB,
-            CHECKLIST_DONE   CLOB,
-            ACTUAL_END_TIME  VARCHAR2(8 CHAR),
-            STATION_ID       NUMBER(10),
-            PERSONNEL_ID     NUMBER(10),
-            CONSTRAINT PK_SKYSENSE_SERVICES PRIMARY KEY (SERVICE_ID)
-        )';
-        DBMS_OUTPUT.PUT_LINE('Table SKYSENSE_SERVICES created.');
+    v_cin VARCHAR2(20);
+  BEGIN
+    SELECT COUNT(*) INTO n FROM PERSONNEL
+      WHERE UPPER(PRENOM)=UPPER(p_first) AND UPPER(NOM)=UPPER(p_last);
+    IF n=0 THEN
+      SELECT NVL(MAX(ID_PERSONNEL),0)+1 INTO v_next FROM PERSONNEL;
+      v_cin := 'DEMO-ASG-'||LPAD(v_next,4,'0');
+      INSERT INTO PERSONNEL (ID_PERSONNEL,CIN,NOM,PRENOM,FONCTION,STATUT)
+        VALUES (v_next,v_cin,p_last,p_first,'Service Assignee','Active');
     ELSE
-        DBMS_OUTPUT.PUT_LINE('Table SKYSENSE_SERVICES already exists - nothing to do.');
+      UPDATE PERSONNEL SET FONCTION='Service Assignee',STATUT='Active'
+        WHERE UPPER(PRENOM)=UPPER(p_first) AND UPPER(NOM)=UPPER(p_last);
     END IF;
-END;
-/
-
--- Association "affecter" (teacher's schema): one service can be assigned to
--- SEVERAL people, and one person can have several services.
-DECLARE
-    n NUMBER;
+  END;
 BEGIN
-    SELECT COUNT(*) INTO n FROM USER_TABLES WHERE TABLE_NAME = 'SKYSENSE_AFFECTER';
-    IF n = 0 THEN
-        EXECUTE IMMEDIATE '
-        CREATE TABLE SKYSENSE_AFFECTER (
-            SERVICE_ID   VARCHAR2(30 CHAR) NOT NULL,
-            PERSONNEL_ID NUMBER(10)        NOT NULL,
-            CONSTRAINT PK_SKYSENSE_AFFECTER PRIMARY KEY (SERVICE_ID, PERSONNEL_ID),
-            CONSTRAINT FK_AFFECTER_SERVICE FOREIGN KEY (SERVICE_ID)
-                REFERENCES SKYSENSE_SERVICES (SERVICE_ID) ON DELETE CASCADE
-        )';
-        -- services created before this change keep their single assignee
-        EXECUTE IMMEDIATE '
-        INSERT INTO SKYSENSE_AFFECTER (SERVICE_ID, PERSONNEL_ID)
-        SELECT SERVICE_ID, PERSONNEL_ID FROM SKYSENSE_SERVICES
-        WHERE PERSONNEL_ID IS NOT NULL AND PERSONNEL_ID > 0';
-        COMMIT;
-        DBMS_OUTPUT.PUT_LINE('Table SKYSENSE_AFFECTER created.');
-    ELSE
-        DBMS_OUTPUT.PUT_LINE('Table SKYSENSE_AFFECTER already exists - nothing to do.');
-    END IF;
+  add_assignee('Alex','Martin');
+  add_assignee('Sophia','Chen');
+  add_assignee('James','Wilson');
+  add_assignee('Emma','Thompson');
+  add_assignee('Daniel','Kim');
+  add_assignee('Olivia','Davis');
+  add_assignee('Ryan','Patel');
+  add_assignee('Isabella','Garcia');
+  COMMIT;
 END;
 /
 
--- Contraintes au niveau de la BD (consigne de l'atelier) --------------------
--- Each constraint is added only if it does not exist yet. If old rows break a rule,
--- the message is printed and the script goes on (nothing is deleted).
-DECLARE
-    PROCEDURE add_ct(p_name VARCHAR2, p_def VARCHAR2) IS
-        n NUMBER;
-    BEGIN
-        SELECT COUNT(*) INTO n FROM USER_CONSTRAINTS WHERE CONSTRAINT_NAME = p_name;
-        IF n = 0 THEN
-            EXECUTE IMMEDIATE 'ALTER TABLE SKYSENSE_SERVICES ADD CONSTRAINT ' || p_name || ' ' || p_def;
-            DBMS_OUTPUT.PUT_LINE('Constraint ' || p_name || ' added.');
-        END IF;
-    EXCEPTION WHEN OTHERS THEN
-        DBMS_OUTPUT.PUT_LINE('Constraint ' || p_name || ' NOT added: ' || SQLERRM);
-    END;
+-- Seed five display stations when the schema has none.
+DECLARE n NUMBER;
 BEGIN
-    add_ct('CK_SERVICE_TITLE',    'CHECK (LENGTH(TRIM(TITLE)) > 0)');
-    add_ct('CK_SERVICE_PRIORITY', 'CHECK (PRIORITY IN (''High'', ''Medium'', ''Low''))');
-    add_ct('CK_SERVICE_STATUS',   'CHECK (STATUS IN (''Scheduled'', ''In Progress'', ''Completed'', ''Overdue''))');
+  SELECT COUNT(*) INTO n FROM STATION;
+  IF n=0 THEN
+    INSERT INTO STATION (ID_STATION,NOM_STATION,TYPE_STATION,STATUT) VALUES ('1','Alpine Ridge','Weather Station','Active');
+    INSERT INTO STATION (ID_STATION,NOM_STATION,TYPE_STATION,STATUT) VALUES ('2','Coastal Bay','Weather Station','Active');
+    INSERT INTO STATION (ID_STATION,NOM_STATION,TYPE_STATION,STATUT) VALUES ('3','Pine Forest','Weather Station','Active');
+    INSERT INTO STATION (ID_STATION,NOM_STATION,TYPE_STATION,STATUT) VALUES ('4','Green Valley','Weather Station','Active');
+    INSERT INTO STATION (ID_STATION,NOM_STATION,TYPE_STATION,STATUT) VALUES ('5','Desert View','Weather Station','Active');
+    COMMIT;
+  END IF;
+END;
+/
+-- Screenshot sample table. Seed only an empty SERVICE table, so rerunning this
+-- setup never duplicates or overwrites the user's service records.
+DECLARE
+  n NUMBER;
+  FUNCTION personnel_id(p_first VARCHAR2,p_last VARCHAR2) RETURN NUMBER IS
+    v_id NUMBER;
+  BEGIN
+    SELECT ID_PERSONNEL INTO v_id FROM PERSONNEL
+      WHERE UPPER(PRENOM)=UPPER(p_first) AND UPPER(NOM)=UPPER(p_last);
+    RETURN v_id;
+  END;
+BEGIN
+  SELECT COUNT(*) INTO n FROM SERVICE;
+  IF n = 0 THEN
+    INSERT INTO SERVICE (ID_SERVICE,TITRE,TYPE_SERVICE,DESCRIPTION,DATE_PREVUE,DUREE_ESTIMEE,DUREE_REELLE,PRIORITE,STATUT,PRIX,
+      STATION_CODE,STATION_NAME,ASSIGNEE,START_TIME,END_TIME,ACTUAL_END_TIME,CHECKLIST_TEXT,CHECKLIST_DONE,STATION_ID,PERSONNEL_ID)
+    VALUES (1,'Routine Maintenance','Maintenance','Routine maintenance at Alpine Ridge',TO_TIMESTAMP('2025-04-24 09:00','YYYY-MM-DD HH24:MI'),180,NULL,'High','In Progress',180.00,
+      'ALP-03','Alpine Ridge','James Wilson','09:00','12:00',NULL,'Inspect equipment'||CHR(10)||'Check communication'||CHR(10)||'Validate readings','0,0,0',1,personnel_id('James','Wilson'));
+    INSERT INTO SERVICE (ID_SERVICE,TITRE,TYPE_SERVICE,DESCRIPTION,DATE_PREVUE,DUREE_ESTIMEE,DUREE_REELLE,PRIORITE,STATUT,PRIX,
+      STATION_CODE,STATION_NAME,ASSIGNEE,START_TIME,END_TIME,ACTUAL_END_TIME,CHECKLIST_TEXT,CHECKLIST_DONE,STATION_ID,PERSONNEL_ID)
+    VALUES (2,'Sensor Calibration','Calibration','Sensor calibration at Coastal Bay',TO_TIMESTAMP('2025-04-24 12:30','YYYY-MM-DD HH24:MI'),150,NULL,'Medium','Scheduled',125.00,
+      'COA-01','Coastal Bay','Sophia Chen','12:30','15:00',NULL,'Inspect equipment'||CHR(10)||'Check communication'||CHR(10)||'Validate readings','0,0,0',2,personnel_id('Sophia','Chen'));
+    INSERT INTO SERVICE (ID_SERVICE,TITRE,TYPE_SERVICE,DESCRIPTION,DATE_PREVUE,DUREE_ESTIMEE,DUREE_REELLE,PRIORITE,STATUT,PRIX,
+      STATION_CODE,STATION_NAME,ASSIGNEE,START_TIME,END_TIME,ACTUAL_END_TIME,CHECKLIST_TEXT,CHECKLIST_DONE,STATION_ID,PERSONNEL_ID)
+    VALUES (3,'Camera Inspection','Inspection','Camera inspection at Pine Forest',TO_TIMESTAMP('2025-04-25 09:00','YYYY-MM-DD HH24:MI'),180,150,'Low','Completed',95.00,
+      'FOR-12','Pine Forest','Alex Martin','09:00','12:00','11:30','Inspect equipment'||CHR(10)||'Check communication'||CHR(10)||'Validate readings','1,1,1',3,personnel_id('Alex','Martin'));
+    INSERT INTO SERVICE (ID_SERVICE,TITRE,TYPE_SERVICE,DESCRIPTION,DATE_PREVUE,DUREE_ESTIMEE,DUREE_REELLE,PRIORITE,STATUT,PRIX,
+      STATION_CODE,STATION_NAME,ASSIGNEE,START_TIME,END_TIME,ACTUAL_END_TIME,CHECKLIST_TEXT,CHECKLIST_DONE,STATION_ID,PERSONNEL_ID)
+    VALUES (4,'Weather Station Repair','Repair','Weather station repair at Green Valley',TO_TIMESTAMP('2025-04-25 14:00','YYYY-MM-DD HH24:MI'),180,NULL,'High','Overdue',240.00,
+      'VAL-07','Green Valley','Emma Thompson','14:00','17:00',NULL,'Inspect equipment'||CHR(10)||'Check communication'||CHR(10)||'Validate readings','0,0,0',4,personnel_id('Emma','Thompson'));
+    INSERT INTO SERVICE (ID_SERVICE,TITRE,TYPE_SERVICE,DESCRIPTION,DATE_PREVUE,DUREE_ESTIMEE,DUREE_REELLE,PRIORITE,STATUT,PRIX,
+      STATION_CODE,STATION_NAME,ASSIGNEE,START_TIME,END_TIME,ACTUAL_END_TIME,CHECKLIST_TEXT,CHECKLIST_DONE,STATION_ID,PERSONNEL_ID)
+    VALUES (5,'Data Connectivity Check','Connectivity','Connectivity check at Alpine Ridge',TO_TIMESTAMP('2025-04-25 10:00','YYYY-MM-DD HH24:MI'),120,NULL,'Medium','Scheduled',110.00,
+      'ALP-03','Alpine Ridge','Ryan Patel','10:00','12:00',NULL,'Inspect equipment'||CHR(10)||'Check communication'||CHR(10)||'Validate readings','0,0,0',1,personnel_id('Ryan','Patel'));
+    INSERT INTO SERVICE (ID_SERVICE,TITRE,TYPE_SERVICE,DESCRIPTION,DATE_PREVUE,DUREE_ESTIMEE,DUREE_REELLE,PRIORITE,STATUT,PRIX,
+      STATION_CODE,STATION_NAME,ASSIGNEE,START_TIME,END_TIME,ACTUAL_END_TIME,CHECKLIST_TEXT,CHECKLIST_DONE,STATION_ID,PERSONNEL_ID)
+    VALUES (6,'Software Update','Software','Software update at Desert View',TO_TIMESTAMP('2025-04-26 13:00','YYYY-MM-DD HH24:MI'),180,NULL,'Low','Scheduled',85.00,
+      'DES-05','Desert View','Olivia Davis','13:00','16:00',NULL,'Inspect equipment'||CHR(10)||'Check communication'||CHR(10)||'Validate readings','0,0,0',5,personnel_id('Olivia','Davis'));
+    COMMIT;
+    DBMS_OUTPUT.PUT_LINE('Six screenshot services inserted with prices in DT.');
+  ELSE
+    DBMS_OUTPUT.PUT_LINE('SERVICE already contains data; sample rows were not added.');
+  END IF;
 END;
 /
 
--- ===== Commands to CHECK the app from SQL*Plus (copy / paste them) =====
--- After Add / Edit / Delete in SkySense, run:
---
---   SELECT SERVICE_ID, TITLE, SERVICE_TYPE, STATION_CODE, ASSIGNEE,
---          TO_CHAR(SERVICE_DATE,'YYYY-MM-DD') AS SERVICE_DATE,
---          START_TIME, END_TIME, PRIORITY, STATUS, 
---   FROM SKYSENSE_SERVICES ORDER BY SERVICE_ID;
---
---   SELECT COUNT(*) FROM SKYSENSE_SERVICES;
---
--- Assignees of each service (one service -> several people):
---   SELECT SERVICE_ID, PERSONNEL_ID FROM SKYSENSE_AFFECTER ORDER BY SERVICE_ID, PERSONNEL_ID;
---
--- Free-text columns (CLOB) - to see the description and checklist:
---   SELECT SERVICE_ID, DBMS_LOB.SUBSTR(DESCRIPTION_TEXT, 200, 1) AS DESCRIPTION,
---          REPLACE(DBMS_LOB.SUBSTR(CHECKLIST_TEXT, 300, 1), CHR(10), ' | ') AS CHECKLIST,
---          DBMS_LOB.SUBSTR(CHECKLIST_DONE, 20, 1) AS DONE
---   FROM SKYSENSE_SERVICES ORDER BY SERVICE_ID;
---
--- Note: the app commits automatically (ODBC autocommit), so you see the change
--- immediately. If you ever INSERT/UPDATE/DELETE by hand in SQL*Plus, type COMMIT;
+-- Add each assignment only when the matching personnel row exists.
+INSERT INTO AFFECTER (ID_PERSONNEL,ID_SERVICE)
+SELECT PERSONNEL_ID,ID_SERVICE FROM SERVICE WHERE ID_SERVICE=1 AND TITRE='Routine Maintenance'
+  AND NOT EXISTS (SELECT 1 FROM AFFECTER a WHERE a.ID_PERSONNEL=SERVICE.PERSONNEL_ID AND a.ID_SERVICE=SERVICE.ID_SERVICE);
+INSERT INTO AFFECTER (ID_PERSONNEL,ID_SERVICE)
+SELECT PERSONNEL_ID,ID_SERVICE FROM SERVICE WHERE ID_SERVICE=2 AND TITRE='Sensor Calibration'
+  AND NOT EXISTS (SELECT 1 FROM AFFECTER a WHERE a.ID_PERSONNEL=SERVICE.PERSONNEL_ID AND a.ID_SERVICE=SERVICE.ID_SERVICE);
+INSERT INTO AFFECTER (ID_PERSONNEL,ID_SERVICE)
+SELECT PERSONNEL_ID,ID_SERVICE FROM SERVICE WHERE ID_SERVICE=3 AND TITRE='Camera Inspection'
+  AND NOT EXISTS (SELECT 1 FROM AFFECTER a WHERE a.ID_PERSONNEL=SERVICE.PERSONNEL_ID AND a.ID_SERVICE=SERVICE.ID_SERVICE);
+INSERT INTO AFFECTER (ID_PERSONNEL,ID_SERVICE)
+SELECT PERSONNEL_ID,ID_SERVICE FROM SERVICE WHERE ID_SERVICE=4 AND TITRE='Weather Station Repair'
+  AND NOT EXISTS (SELECT 1 FROM AFFECTER a WHERE a.ID_PERSONNEL=SERVICE.PERSONNEL_ID AND a.ID_SERVICE=SERVICE.ID_SERVICE);
+INSERT INTO AFFECTER (ID_PERSONNEL,ID_SERVICE)
+SELECT PERSONNEL_ID,ID_SERVICE FROM SERVICE WHERE ID_SERVICE=5 AND TITRE='Data Connectivity Check'
+  AND NOT EXISTS (SELECT 1 FROM AFFECTER a WHERE a.ID_PERSONNEL=SERVICE.PERSONNEL_ID AND a.ID_SERVICE=SERVICE.ID_SERVICE);
+INSERT INTO AFFECTER (ID_PERSONNEL,ID_SERVICE)
+SELECT PERSONNEL_ID,ID_SERVICE FROM SERVICE WHERE ID_SERVICE=6 AND TITRE='Software Update'
+  AND NOT EXISTS (SELECT 1 FROM AFFECTER a WHERE a.ID_PERSONNEL=SERVICE.PERSONNEL_ID AND a.ID_SERVICE=SERVICE.ID_SERVICE);
+COMMIT;
+
+-- Quick verification
+SELECT ID_SERVICE,TITRE,TYPE_SERVICE,DATE_PREVUE,PRIORITE,STATUT,PRIX FROM SERVICE ORDER BY ID_SERVICE;
+SELECT ID_PERSONNEL,ID_SERVICE FROM AFFECTER ORDER BY ID_SERVICE,ID_PERSONNEL;
