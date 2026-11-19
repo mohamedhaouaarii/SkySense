@@ -101,12 +101,15 @@ bool replaceTechnicians(const QSqlDatabase &db, const Intervention &item, QStrin
     if (ids.isEmpty())
         return true;
 
+    // The Oracle ODBC driver rejects SQL_BIGINT bindings for NUMBER(10).
+    // Its decimal text representation preserves the full maintenance ID.
+    const QString maintenanceId = QString::number(item.databaseId);
     QSqlQuery remove(db);
     if (!remove.prepare(QStringLiteral("DELETE FROM REALISER WHERE ID_MAINTENANCE = ?"))) {
         setSqlError(error, remove);
         return false;
     }
-    remove.addBindValue(item.databaseId);
+    remove.addBindValue(maintenanceId);
     if (!remove.exec()) {
         setSqlError(error, remove);
         return false;
@@ -120,7 +123,7 @@ bool replaceTechnicians(const QSqlDatabase &db, const Intervention &item, QStrin
     }
     for (int technicianId : ids) {
         insert.bindValue(0, technicianId);
-        insert.bindValue(1, item.databaseId);
+        insert.bindValue(1, maintenanceId);
         if (!insert.exec()) {
             setSqlError(error, insert);
             return false;
@@ -283,7 +286,7 @@ bool MaintenanceModel::insert(Intervention &item, QString *error) const
         db.rollback();
         return false;
     }
-    query.bindValue(QStringLiteral(":id"), item.databaseId);
+    query.bindValue(QStringLiteral(":id"), QString::number(item.databaseId));
     writeMaintenanceFields(query, item);
     if (!query.exec()) {
         setSqlError(error, query);
@@ -331,7 +334,7 @@ bool MaintenanceModel::update(const Intervention &item, QString *error) const
         return false;
     }
     writeMaintenanceFields(query, item);
-    query.bindValue(QStringLiteral(":id"), item.databaseId);
+    query.bindValue(QStringLiteral(":id"), QString::number(item.databaseId));
     if (!query.exec()) {
         setSqlError(error, query);
         db.rollback();

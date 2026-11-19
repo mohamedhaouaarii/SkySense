@@ -13,13 +13,15 @@
 #include <QSqlError>
 #include "stafftraining.h"
 #include <QtWidgets>
+#include <QRegularExpressionValidator>
 #include <algorithm>
+#include <memory>
 #include <limits>
 
 namespace {
 using namespace Staff;
 const QColor ink("#080d34"), blue("#5949bd"), line("#e0edfd");
-constexpr int W = 1672, H = 822;
+constexpr int W = 1672, H = 1060;
 constexpr int integratedSidebarWidth = 288;
 
 QFont uiFont(int size, bool bold = false) {
@@ -154,7 +156,7 @@ class StaffCanvas final : public QWidget {
     QList<StaffDesign::Metric*> metrics;
     QList<QLabel*> weekDays;
     QVBoxLayout *homeLayout{};
-    QHBoxLayout *panels{};
+    QVBoxLayout *panels{};
     QVBoxLayout *profileLayout{};
     QFrame *profileCard{};
     QDate reportDay = QDate::currentDate();
@@ -177,7 +179,7 @@ class StaffCanvas final : public QWidget {
     QList<AuditEntry> deletedHistory;
     QLabel *storageStatus{};
     QStackedWidget *staffPages{};
-    QPushButton *alerteEffectif{}, *exportStaffButton{}, *detailStats{}, *detailAudit{};
+    QPushButton *alerteEffectif{}, *exportStaffButton{}, *topAvailabilityButton{}, *detailStats{}, *detailAudit{};
     QTimer *veilleEffectif{};
     QDate premiereAlerte;
     QWidget *staffListPage{};
@@ -212,6 +214,9 @@ public:
                 writable = storage.save(data, error);
             }
         }
+
+        // Refresh the painted weather background immediately when Light/Dark changes.
+        connect(AppTheme::instance(), &AppTheme::changed, this, [this](bool) { update(); });
 
         buildStaffPages();
         buildHeader();
@@ -426,9 +431,9 @@ private:
     {
         storageStatus=StaffDesign::label(staffListPage,oracleMode ? (oracleLoaded?"Oracle connected":"Oracle unavailable")
                                             : "Local preview","muted");
-        if(oracleMode && oracleLoaded)
-            storageStatus->setText("Oracle / SKYSENSE_MERIEM_STAFF");
+        // Keep connection status for diagnostics, but do not display the technical schema label.
         storageStatus->setObjectName("staffConnectionStatus");
+        storageStatus->hide();
         search=new QLineEdit(staffListPage);
         search->setObjectName("staffSearch");
         search->hide(); // Routed from the workspace search field.
@@ -451,6 +456,33 @@ private:
         addStaffButton->setEnabled(writable || (oracleMode && oracleLoaded));
         connect(addStaffButton,&QPushButton::clicked,this,[this]{editMember(true);});
 
+        // Keep actions at the top of the Staff module, not inside the profile card.
+        auto *topBar=new QHBoxLayout;
+        topBar->setSpacing(8);
+        auto *heading=StaffDesign::label(staffListPage,"Staff","section");
+        heading->setToolTip("Manage your team, assign roles and control system access.");
+        auto *headingBlock=new QVBoxLayout;
+        headingBlock->setSpacing(2);
+        headingBlock->addWidget(heading);
+        headingBlock->addWidget(StaffDesign::label(staffListPage,
+            "Manage your team, assign roles, and control system access.","muted"));
+        topBar->addLayout(headingBlock);
+        topBar->addStretch(1);
+        topAvailabilityButton=StaffDesign::action(staffListPage,"Availability","topStaffAvailability");
+        connect(topAvailabilityButton,&QPushButton::clicked,this,[this]{
+            if(oracleMode) ouvrirPlanningPersonnel(); else showTraining();
+        });
+        editStaffButton=StaffDesign::action(staffListPage,"Edit","editStaff");
+        connect(editStaffButton,&QPushButton::clicked,this,[this]{editMember(false);});
+        deleteStaffButton=StaffDesign::action(staffListPage,"Delete","deleteStaff");
+        deleteStaffButton->setProperty("danger",true);
+        connect(deleteStaffButton,&QPushButton::clicked,this,[this]{deleteMember();});
+        for(auto *button : {topAvailabilityButton,addStaffButton,deleteStaffButton,editStaffButton,exportStaffButton}) {
+            button->setMinimumHeight(34);
+            topBar->addWidget(button);
+        }
+        homeLayout->addLayout(topBar);
+
         auto *summary=new QHBoxLayout;
         summary->setSpacing(12);
         const QStringList titles{"Total Staff","Active Staff","Inactive Staff","Functions"};
@@ -461,8 +493,9 @@ private:
             metrics << tile;summary->addWidget(tile,1);
         }
         homeLayout->addLayout(summary);
-        panels=new QHBoxLayout;
-        panels->setSpacing(14);
+        // Reference layout: Staff List across the width, then the selected staff profile.
+        panels=new QVBoxLayout;
+        panels->setSpacing(10);
         homeLayout->addLayout(panels,1);
         connect(search,&QLineEdit::textChanged,this,[this]{page=0;refresh();});
     }
@@ -493,10 +526,16 @@ private:
     {
         auto *panel=StaffDesign::card(staffListPage);
         panel->setObjectName("staffDirectory");
-        panels->addWidget(panel,46);
+        panel->setMinimumHeight(490);
+        panels->addWidget(panel,5);
         auto *layout=StaffDesign::interior(panel,13);
         auto *head=new QHBoxLayout;
-        head->addWidget(StaffDesign::label(panel,"Staff List","section"));
+        auto *listTitle=new QVBoxLayout;
+        listTitle->setSpacing(1);
+        listTitle->addWidget(StaffDesign::label(panel,"Staff List","section"));
+        listTitle->addWidget(StaffDesign::label(panel,
+            "View and manage all team members, their roles, and system access.","muted"));
+        head->addLayout(listTitle);
         head->addStretch();
         auto *listMode=StaffDesign::action(panel,"","staffListMode");
         auto *gridMode=StaffDesign::action(panel,"","staffGridMode");
@@ -526,7 +565,8 @@ private:
         table->setObjectName("staffTable");
         header=new StaffHeader(table);table->setHorizontalHeader(header);
         table->setHorizontalHeaderLabels({"","Staff ID","Full name","Email","Function","CIN","Status","Joined",""});
-        for(int column : {3,5,8})table->setColumnHidden(column,true);
+        // The Staff ID remains in hidden column 1 for selections, edits and account linkage.
+        for(int column : {1,3,5,8})table->setColumnHidden(column,true);
         table->verticalHeader()->hide();
         table->verticalHeader()->setDefaultSectionSize(47);
         header->setSectionResizeMode(QHeaderView::Fixed);
@@ -563,10 +603,7 @@ private:
         pagination=StaffDesign::label(panel,"","muted");
         footer->addWidget(previous);footer->addWidget(pagination);footer->addWidget(next);
         layout->addLayout(footer);
-        auto *commands=new QHBoxLayout;
-        commands->addWidget(addStaffButton);commands->addWidget(exportStaffButton);
-        commands->addStretch();commands->addWidget(storageStatus);
-        layout->addLayout(commands);
+        // The Oracle schema and connection status are intentionally not shown in Staff List.
         connect(previous,&QPushButton::clicked,this,[this]{if(page>0){--page;refresh();}});
         connect(next,&QPushButton::clicked,this,[this]{if((page+1)*8<filtered.size()){++page;refresh();}});
 
@@ -588,8 +625,12 @@ private:
     {
         profileCard=StaffDesign::card(staffListPage);
         profileCard->setObjectName("staffProfile");
-        panels->addWidget(profileCard,54);
+        profileCard->setMinimumHeight(355);
+        panels->addWidget(profileCard,3);
         profileLayout=StaffDesign::interior(profileCard,14);
+        profileCard->setStyleSheet(
+            "QFrame#staffProfile { background:#ffffff; border:1px solid #d7e2f0; border-radius:16px; }"
+            "QWidget#overviewPanel, QWidget#staffTabHost { background:transparent; }");
         auto *identity=new QHBoxLayout;
         identity->setSpacing(12);
         profileAvatar=StaffDesign::label(profileCard,"","avatar");
@@ -606,13 +647,6 @@ private:
         identityText->addLayout(headline);
         role=StaffDesign::label(profileCard,"","function");identityText->addWidget(role);
         identity->addLayout(identityText,1);
-        editStaffButton=StaffDesign::action(profileCard,"Edit","editStaff");
-        editStaffButton->setProperty("primary",true);
-        deleteStaffButton=StaffDesign::action(profileCard,"Delete","deleteStaff");
-        deleteStaffButton->setProperty("danger",true);
-        identity->addWidget(editStaffButton); identity->addWidget(deleteStaffButton);
-        connect(editStaffButton,&QPushButton::clicked,this,[this]{editMember(false);});
-        connect(deleteStaffButton,&QPushButton::clicked,this,[this]{deleteMember();});
         profileLayout->addLayout(identity);
         auto *contact=new QHBoxLayout;
         contact->setSpacing(12);
@@ -625,12 +659,13 @@ private:
         contact->addWidget(email,3);contact->addWidget(phone,2);contact->addWidget(joined,2);
         profileLayout->addLayout(contact);
         auto *tabBar=new QHBoxLayout;tabBar->setSpacing(3);
-        const QStringList titles{"Overview","Permissions","Statistics","Activity log",oracleMode?"Availability":"Notes","Access"};
+        const QStringList titles{"Overview","Role & Permissions","Statistics","Activity Log",oracleMode?"Availability":"Notes","Access"};
         for(int i=0;i<titles.size();++i){
             auto *b=StaffDesign::action(profileCard,titles[i],"profileTab");
             b->setProperty("tab",true);tabs<<b;tabBar->addWidget(b);
             if (i==5) b->setVisible(oracleMode && AppSession::isAdministrator());
             connect(b,&QPushButton::clicked,this,[this,i]{
+                if (i==5 && !(oracleMode && AppSession::isAdministrator() && AppSession::stillValid())) return;
                 if ((i==0 || i==1 || i==3) && !reloadProfileData()) return;
                 tab=i;updateDetails();
             });
@@ -642,19 +677,20 @@ private:
         overview=new QWidget(detailsBody);overview->setObjectName("overviewPanel");
         profileStack->addWidget(overview);
         auto *grid=new QGridLayout(overview);
-        grid->setContentsMargins(0,0,0,0);grid->setSpacing(9);
-        grid->setColumnStretch(0,1);grid->setColumnStretch(1,1);
+        grid->setContentsMargins(0,0,0,0);grid->setSpacing(10);
+        grid->setColumnStretch(0,4);grid->setColumnStretch(1,4);grid->setColumnStretch(2,3);
         auto section=[&](QString title,int row,int col) {
             auto *box=StaffDesign::card(overview,"section");
+            box->setMinimumHeight(180);
             grid->addWidget(box,row,col);
-            auto *content=StaffDesign::interior(box,11);
+            auto *content=StaffDesign::interior(box,12);
             content->addWidget(StaffDesign::label(box,title,"subheading"));
             return content;
         };
-        auto *info=section("Staff information",0,0);
+        auto *info=section("Staff Information",0,0);
         auto *fields=new QGridLayout;
-        fields->setHorizontalSpacing(9);fields->setVerticalSpacing(3);
-        const QStringList labels{"Staff ID","Full name","Function",oracleMode?"CIN":"Department","Email","Phone"};
+        fields->setHorizontalSpacing(12);fields->setVerticalSpacing(5);
+        const QStringList labels{"Staff ID","Full Name","Role","Email","Phone"};
         for(int i=0;i<labels.size();++i) {
             fields->addWidget(StaffDesign::label(overview,labels[i],"muted"),i,0);
             auto *v=StaffDesign::label(overview,"","value");
@@ -663,15 +699,31 @@ private:
         }
         fields->setColumnStretch(1,1);info->addLayout(fields);info->addStretch();
 
-        auto *rights=section("System access",0,1);
+        auto *rights=section("System Access",0,1);
+        auto *rightsHead=new QHBoxLayout;
+        rightsHead->addStretch();
+        accessButton=StaffDesign::action(overview,"Edit Access","editStaffAccess");
+        rightsHead->addWidget(accessButton,0,Qt::AlignRight);
+        rights->addLayout(rightsHead);
         auto *rightsRow=new QHBoxLayout;
         accessRing=new StaffDesign::Ring(overview);
-        rightsRow->addWidget(accessRing);
+        rightsRow->addWidget(accessRing,0,Qt::AlignTop);
         auto *rightsList=new QVBoxLayout;
         const QStringList modules{"Stations","Equipment","Maintenance","Services"};
+        const QStringList hints{
+            "View, manage, and monitor weather stations",
+            "Manage sensors and equipment inventory",
+            "Create and manage maintenance tasks",
+            "View operational services and service status"};
         for(int i=0;i<modules.size();++i) {
+            auto *row=new QHBoxLayout; row->setSpacing(10);
             auto *box=new QCheckBox(modules[i],overview);box->setAccessibleName(modules[i]);
-            access<<box;rightsList->addWidget(box);
+            access<<box;
+            auto *hint=StaffDesign::label(overview,hints[i],"muted");
+            hint->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+            row->addWidget(box,0,Qt::AlignTop);
+            row->addWidget(hint,1);
+            rightsList->addLayout(row);
             connect(box,&QCheckBox::toggled,this,[this,i](bool value) {
                 auto values=permissions.value(selectedId,{false,false,false,false});
                 values[i]=value;changeAccess(values);
@@ -679,14 +731,31 @@ private:
         }
         rightsRow->addLayout(rightsList,1);rights->addLayout(rightsRow);
         accessSummary=StaffDesign::label(overview,"","muted");rights->addWidget(accessSummary);
-        accessButton=StaffDesign::action(overview,"Edit permissions","editStaffAccess");
-        rights->addWidget(accessButton,0,Qt::AlignLeft);
         connect(accessButton,&QPushButton::clicked,this,[this]{editPermissions();});
         rights->addStretch();
 
-        auto *week=section("Availability",1,0);
+        auto *recent=section("Recent Activity",0,2);
+        for(int i=0;i<3;++i){
+            auto *row=new QVBoxLayout;
+            auto *item=StaffDesign::label(overview,"","value");item->setMinimumWidth(0);
+            item->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+            auto *date=StaffDesign::label(overview,"","muted");
+            recentTexts<<item;recentDates<<date;row->addWidget(item);row->addWidget(date);
+            recent->addLayout(row);
+        }
+        recent->addStretch();
+        auto *viewAll=StaffDesign::action(overview,"View All","staffViewAudit");
+        recent->addWidget(viewAll,0,Qt::AlignRight);
+        connect(viewAll,&QPushButton::clicked,this,[this]{showAudit(selectedId);});
+
+        // Availability remains available in its dedicated tab. Keep its widgets
+        // for the existing availability calculation, but do not add a second row
+        // that would overflow the fixed-height profile pane.
+        auto *weekCard=StaffDesign::card(overview,"section");
+        weekCard->hide();
+        auto *week=StaffDesign::interior(weekCard,12);
         weekCaption=StaffDesign::label(overview,"","muted");week->addWidget(weekCaption);
-        auto *days=new QHBoxLayout;days->setSpacing(2);
+        auto *days=new QHBoxLayout;days->setSpacing(4);
         for(int i=0;i<7;++i){
             auto *d=StaffDesign::label(overview,"","day");d->setAlignment(Qt::AlignCenter);
             d->setMinimumHeight(39);days->addWidget(d,1);weekDays<<d;
@@ -698,22 +767,9 @@ private:
         connect(trainingButton,&QPushButton::clicked,this,[this] {
             if(oracleMode) ouvrirPlanningPersonnel(); else showTraining();
         });
-        auto *recent=section("Recent activity",1,1);
-        for(int i=0;i<3;++i){
-            auto *row=new QHBoxLayout;
-            auto *item=StaffDesign::label(overview,"","value");item->setMinimumWidth(0);
-            item->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-            auto *date=StaffDesign::label(overview,"","muted");
-            recentTexts<<item;recentDates<<date;row->addWidget(item,1);row->addWidget(date);
-            recent->addLayout(row);
-        }
-        recent->addStretch();
-        auto *viewAll=StaffDesign::action(overview,"View activity","staffViewAudit");
-        recent->addWidget(viewAll,0,Qt::AlignLeft);
-        connect(viewAll,&QPushButton::clicked,this,[this]{showAudit(selectedId);});
 
         accountPanel=new StaffAccountPanel(detailsBody);profileStack->addWidget(accountPanel);
-        tabContent=new QWidget(detailsBody);profileStack->addWidget(tabContent);
+        tabContent=new QWidget(detailsBody);tabContent->setObjectName("staffTabHost");profileStack->addWidget(tabContent);
         auto *tabLayout=new QVBoxLayout(tabContent);tabLayout->setContentsMargins(0,0,0,0);
         auto *actions=new QHBoxLayout;
         actions->setContentsMargins(0,4,0,2);
@@ -738,6 +794,11 @@ private:
             connect(availabilityDay,&QDateEdit::dateChanged,this,[this]{if(tab==4)setTab(4);});
         }
         tabBrowser=new QTextBrowser(tabContent);tabBrowser->setObjectName("staffTabContent");
+        tabBrowser->setStyleSheet(
+            "QTextBrowser#staffTabContent { background:#ffffff; color:#1f2940; border:1px solid #d7e2f0; border-radius:12px; padding:14px; }"
+            "QTextBrowser#staffTabContent h3 { color:#18253d; }"
+            "QTextBrowser#staffTabContent p { color:#42536a; line-height:1.45; }"
+            "QTextBrowser#staffTabContent b { color:#18253d; }");
         tabBrowser->setFrameShape(QFrame::NoFrame);tabLayout->addWidget(tabBrowser,1);
         tabCurve=new StaffStatisticsCurve;tabCurve->setObjectName("staffTabCurve");
         tabCurveView=staffCurveView(tabCurve,tabContent);tabLayout->addWidget(tabCurveView,1);
@@ -804,6 +865,7 @@ private:
         auto *m=selected();
         const bool editable = m && (writable || (oracleMode && oracleLoaded));
         editStaffButton->setEnabled(editable);deleteStaffButton->setEnabled(editable);
+        if(topAvailabilityButton) topAvailabilityButton->setEnabled(editable);
         trainingButton->setEnabled(editable);accessButton->setEnabled(editable);profileAccess->setEnabled(editable);
         for(int i=0;i<tabs.size();++i)tabs[i]->setEnabled(m || i==2 || i==3);
         if(!m){
@@ -822,8 +884,8 @@ private:
                                               :"background:#fce5eb;color:#94334f;border-radius:9px;padding:3px 8px;");
         setFittedText(email,m->email);setFittedText(phone,m->phone);
         setFittedText(joined,m->joined.isEmpty()?"Join date unavailable":"Joined "+m->joined);
-        const QStringList values{m->id,m->name,m->role,oracleMode?m->cin:m->department,m->email,m->phone};
-        for(int i=0;i<infoValues.size();++i)setFittedText(infoValues[i],values[i].isEmpty()?QStringLiteral("—"):values[i]);
+        const QStringList values{m->id,m->name,m->role,m->email,m->phone};
+        for(int i=0;i<infoValues.size() && i<values.size();++i)setFittedText(infoValues[i],values[i].isEmpty()?QStringLiteral("—"):values[i]);
         const auto grants=permissions.value(m->id,{false,false,false,false});
         const bool recorded=permissions.contains(m->id);
         int count=0;
@@ -973,7 +1035,7 @@ private:
             statusFilter->setCurrentIndex(0);
         }
         if (!idAAfficher.isEmpty()) selectedId=idAAfficher;
-        storageStatus->setText("Oracle / SKYSENSE_MERIEM_STAFF");
+        storageStatus->setText("Oracle connected");
         refresh(!idAAfficher.isEmpty());
         actualiserSignalEffectif();
         return true;
@@ -1289,8 +1351,8 @@ private:
 
         QVBoxLayout *pageLayout = nullptr;
         auto *editor = newStaffPage("staffOracleEditor",add?"Add Staff":"Edit Staff",
-            add?"Enter the new team member's details. The Staff ID is assigned automatically when you save."
-               :"Update this team member's details. Their Staff ID stays the same.",&pageLayout);
+            add?"Enter the new team member's details. An ID is assigned automatically when you save."
+               :"Update this team member's details.",&pageLayout);
         auto *card = new QFrame(editor);
         card->setObjectName("staffFormCard");
         auto *form = new QFormLayout(card);
@@ -1299,36 +1361,71 @@ private:
         form->setHorizontalSpacing(24);
         form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
 
-        auto *identifier = new QLineEdit(original.id, editor);
-        identifier->setObjectName("memberId");
-        identifier->setMaxLength(80);
-        identifier->setReadOnly(true);
-        identifier->setPlaceholderText("Assigned automatically on save");
-        identifier->setFocusPolicy(Qt::NoFocus);
-
         auto *cin = new QLineEdit(original.cin, editor);
         auto *nom = new QLineEdit(original.nom, editor);
         auto *prenom = new QLineEdit(original.prenom, editor);
         auto *mail = new QLineEdit(original.email, editor);
         auto *mobile = new QLineEdit(original.phone, editor);
-        cin->setObjectName("memberCin"); cin->setMaxLength(20);
-        cin->setPlaceholderText("Enter CIN if known");
+        cin->setObjectName("memberCin");
+        // Conserver sans troncature une ancienne valeur lors de l'edition.
+        cin->setMaxLength(add ? 8 : qMax(8, original.cin.size()));
+        cin->setValidator(new QRegularExpressionValidator(
+            QRegularExpression(QStringLiteral(R"(^[0-9]{0,8}$)")), cin));
+        cin->setPlaceholderText("8 digits maximum");
         nom->setObjectName("memberNom"); nom->setMaxLength(100);
         prenom->setObjectName("memberPrenom"); prenom->setMaxLength(100);
+        // Noms : lettres Unicode, espaces, apostrophes et tirets uniquement.
+        const QRegularExpression namePattern(QStringLiteral(R"(^[\p{L}\p{M} '\-]*$)"));
+        nom->setValidator(new QRegularExpressionValidator(namePattern, nom));
+        prenom->setValidator(new QRegularExpressionValidator(namePattern, prenom));
         mail->setObjectName("memberEmail"); mail->setMaxLength(254);
-        mobile->setObjectName("memberPhone"); mobile->setMaxLength(40);
+        mail->setPlaceholderText("firstname.lastname@skysense.com");
+        mobile->setObjectName("memberPhone");
+        // Meme controle pour le telephone : chiffres seulement, 8 au maximum.
+        // Les anciennes valeurs restent visibles sans etre coupees en edition.
+        mobile->setMaxLength(add ? 8 : qMax(8, original.phone.size()));
+        mobile->setValidator(new QRegularExpressionValidator(
+            QRegularExpression(QStringLiteral(R"(^[0-9]{0,8}$)")), mobile));
+
+        // Proposer prenom.nom@skysense.com, sans ecraser un email saisi manuellement.
+        // Un email existant reste inchange lors d'une modification du personnel.
+        auto suggestedMail = [nom, prenom]() -> QString {
+            auto normalize = [](QString value) {
+                value = value.simplified().normalized(QString::NormalizationForm_D);
+                value.remove(QRegularExpression(QStringLiteral(R"([\p{M}])")));
+                value = value.toLower().replace(QRegularExpression(QStringLiteral(R"([ '\-]+)")), ".");
+                value.remove(QRegularExpression(QStringLiteral(R"([^a-z0-9.])")));
+                return value;
+            };
+            const QString first = normalize(prenom->text());
+            const QString last = normalize(nom->text());
+            return first.isEmpty() || last.isEmpty()
+                ? QString() : first + "." + last + "@skysense.com";
+        };
+        const auto previousSuggestion = std::make_shared<QString>();
+        auto updateSuggestion = [mail, suggestedMail, previousSuggestion, add]() {
+            const QString suggestion = suggestedMail();
+            if (add && (mail->text().trimmed().isEmpty()
+                        || mail->text() == *previousSuggestion)) {
+                mail->setText(suggestion);
+            }
+            *previousSuggestion = suggestion;
+        };
+        connect(nom, &QLineEdit::textChanged, editor, updateSuggestion);
+        connect(prenom, &QLineEdit::textChanged, editor, updateSuggestion);
+
         auto *memberRole = new QComboBox(editor);
-        memberRole->setObjectName("memberRole"); memberRole->setEditable(true);
-        memberRole->lineEdit()->setMaxLength(80);
-        memberRole->setInsertPolicy(QComboBox::NoInsert);
+        memberRole->setObjectName("memberRole");
+        memberRole->setEditable(false); // Liste deroulante uniquement.
         memberRole->setMaxVisibleItems(14);
         memberRole->addItems(functions());
         memberRole->setCurrentIndex(-1);
-        memberRole->lineEdit()->setPlaceholderText("Choose or enter a function");
-
+        memberRole->setPlaceholderText("Choose a function");
         auto *state = new QComboBox(editor);
         state->setObjectName("memberStatus"); state->addItems({"Active", "Inactive"});
         if (!add) {
+            if (memberRole->findText(original.role) < 0 && !original.role.isEmpty())
+                memberRole->addItem(original.role);
             memberRole->setCurrentText(original.role);
             state->setCurrentText(original.status);
         }
@@ -1355,8 +1452,7 @@ private:
         connect(unavailable,&QCheckBox::toggled,debut,&QWidget::setEnabled);
         connect(unavailable,&QCheckBox::toggled,fin,&QWidget::setEnabled);
         form->setVerticalSpacing(6);
-        form->addRow("Staff ID",identifier);
-        form->addRow("CIN (unique)",cin);
+        form->addRow("CIN",cin);
         form->addRow("Last name",nom);
         form->addRow("First name",prenom);
         form->addRow("Email",mail);
@@ -1394,6 +1490,31 @@ private:
             const auto dateValue = [](QDateEdit *field) {
                 return field->date()==field->minimumDate()?QDate():field->date();
             };
+            if ((!nom->hasAcceptableInput() && (add || nom->text() != original.nom))
+                || (!prenom->hasAcceptableInput() && (add || prenom->text() != original.prenom))) {
+                error->setText("Names must contain letters only.");
+                return;
+            }
+            if ((add || cin->text() != original.cin) && !cin->hasAcceptableInput()) {
+                error->setText("CIN must contain digits only (8 maximum).");
+                return;
+            }
+            if ((add || mobile->text() != original.phone) && !mobile->hasAcceptableInput()) {
+                error->setText("Phone must contain digits only (8 maximum).");
+                return;
+            }
+            if (memberRole->currentIndex() < 0) {
+                error->setText("Please select a function from the list.");
+                return;
+            }
+            const QRegularExpression skyEmail(QStringLiteral(
+                R"(^[a-z0-9]+(?:[.-][a-z0-9]+)*\.[a-z0-9]+(?:[.-][a-z0-9]+)*@skysense\.com$)"),
+                QRegularExpression::CaseInsensitiveOption);
+            if ((add || mail->text().trimmed() != original.email)
+                && !skyEmail.match(mail->text().trimmed()).hasMatch()) {
+                error->setText("Use the format firstname.lastname@skysense.com.");
+                return;
+            }
             Personnel personnel(add?QString():original.id,cin->text(),nom->text(),prenom->text(),
                 mail->text(),mobile->text(),memberRole->currentText(),state->currentText(),
                 dateValue(joinedDate),unavailable->isChecked()?dateValue(debut):QDate(),
@@ -1487,7 +1608,10 @@ private:
         dialog.setObjectName("staffEditor");
         auto *fullName=new QLineEdit(add?"":existing->name,&dialog),*mail=new QLineEdit(add?"":existing->email,&dialog),*mobile=new QLineEdit(add?"":existing->phone,&dialog);
         fullName->setObjectName("memberName");mail->setObjectName("memberEmail");mobile->setObjectName("memberPhone");
-        fullName->setMaxLength(100);mail->setMaxLength(254);mobile->setMaxLength(40);
+        fullName->setMaxLength(100);mail->setMaxLength(254);
+        mobile->setMaxLength(add ? 8 : qMax(8, original.phone.size()));
+        mobile->setValidator(new QRegularExpressionValidator(
+            QRegularExpression(QStringLiteral(R"(^[0-9]{0,8}$)")), mobile));
         auto *memberRole=new QComboBox(&dialog);memberRole->setEditable(true);memberRole->addItems(functions());if(!add)memberRole->setCurrentText(existing->role);
         auto *department=new QComboBox(&dialog);department->setEditable(true);department->addItems({"Operations","Field Operations","Maintenance","Engineering","IT"});if(!add)department->setCurrentText(existing->department);
         auto *state=new QComboBox(&dialog);state->addItems({"Active","Inactive"});if(!add)state->setCurrentText(existing->status);
@@ -1500,6 +1624,9 @@ private:
         connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
         connect(buttons,&QDialogButtonBox::accepted,&dialog,[&]{
             Member candidate=original;candidate.name=fullName->text().trimmed();candidate.email=mail->text().trimmed();candidate.role=memberRole->currentText().trimmed();candidate.department=department->currentText().trimmed();candidate.status=state->currentText();candidate.phone=mobile->text().trimmed();candidate.note=note->text();
+            if ((add || candidate.phone != original.phone) && !mobile->hasAcceptableInput()) {
+                error->setText("Phone must contain digits only (8 maximum)."); return;
+            }
             const QString validation=validateMember(data,candidate,add?QString():original.id);
             if(!validation.isEmpty()){error->setText(validation);return;}
             dialog.accept();
@@ -1674,30 +1801,40 @@ protected:
     }
     void paintEvent(QPaintEvent *) override {
         QPainter painter(this);
-        painter.fillRect(rect(),AppTheme::color(QColor("#f1f1fb"),AppTheme::Role::Surface));
+        const bool dark = AppTheme::dark();
+        const QColor base = dark ? QColor("#101c2e") : QColor("#f4f8ff");
+        painter.fillRect(rect(), base);
+
+        const QRect top(0, 0, width(), 165);
         static const QPixmap sky(":/images/weather_landscape.png");
-        QRect top(0,0,width(),165);
-        if(!sky.isNull()) {
-            const auto scaled=sky.scaled(top.size(),Qt::KeepAspectRatioByExpanding,Qt::SmoothTransformation);
-            painter.drawPixmap(top,scaled,QRect(0,(scaled.height()-top.height())/2,scaled.width(),top.height()));
+        if (!sky.isNull()) {
+            const QPixmap scaled = sky.scaled(top.size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+            painter.save();
+            painter.setOpacity(dark ? 0.20 : 1.0);
+            painter.drawPixmap(top, scaled, QRect(0, (scaled.height()-top.height())/2, scaled.width(), top.height()));
+            painter.restore();
         }
-        QLinearGradient veil(0,0,width(),0);
-        const bool dark=AppTheme::dark();
-        veil.setColorAt(0,dark?QColor(25,26,48,253):QColor(245,244,255,253));
-        veil.setColorAt(1,dark?QColor(24,25,48,180):QColor(234,234,255,158));
-        painter.fillRect(top,veil);
+
+        QLinearGradient veil(0, 0, width(), 0);
+        veil.setColorAt(0, dark ? QColor(13, 26, 45, 247) : QColor(245, 244, 255, 253));
+        veil.setColorAt(1, dark ? QColor(19, 38, 62, 220) : QColor(234, 234, 255, 158));
+        painter.fillRect(top, veil);
+
         static const QPixmap radar(":/assets/staff/header_radar.jpg");
-        if(!radar.isNull()){
-            QRect tower(width()-112,0,112,145);
-            painter.setOpacity(dark?.22:.54);
-            painter.drawPixmap(tower,radar,radar.rect());
-            painter.setOpacity(1);
+        if (!radar.isNull()) {
+            const QRect tower(width()-112, 0, 112, 145);
+            painter.save();
+            painter.setOpacity(dark ? 0.12 : 0.54);
+            painter.drawPixmap(tower, radar, radar.rect());
+            painter.restore();
         }
-        QLinearGradient fade(0,35,0,165);
-        QColor base=AppTheme::color(QColor("#f1f1fb"),AppTheme::Role::Surface);
-        QColor clear=base;clear.setAlpha(0);
-        fade.setColorAt(0,clear);fade.setColorAt(1,base);
-        painter.fillRect(top,fade);
+
+        QLinearGradient fade(0, 35, 0, 165);
+        QColor clear = base;
+        clear.setAlpha(0);
+        fade.setColorAt(0, clear);
+        fade.setColorAt(1, base);
+        painter.fillRect(top, fade);
     }
 };
 

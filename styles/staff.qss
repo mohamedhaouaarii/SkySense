@@ -28,3 +28,10 @@ QCheckBox {spacing:6px;font-size:12px;}
 QDialog {background:#f7f6fc;}
 QScrollBar:vertical {width:9px;background:#f4f2fa;}
 QScrollBar::handle:vertical {background:#ccc6df;min-height:20px;border-radius:4px;}
+
+QFrame#staffProfile { background:#ffffff; border:1px solid #dde5f1; border-radius:16px; }
+QWidget#overviewPanel { background:transparent; }
+QPushButton#profileTab { min-height:30px; padding:0 10px; background:transparent; border:0; border-bottom:2px solid transparent; border-radius:0; color:#5a6780; font-size:12px; }
+QPushButton#profileTab[active="true"] { color:#1b6fe8; border-bottom:2px solid #1b6fe8; background:transparent; }
+QPushButton#editStaffAccess, QPushButton#staffViewAudit, QPushButton#staffTabAccess, QPushButton#staffTabPlanning { min-height:26px; padding:0 10px; background:#f8fbff; border:1px solid #d5e1f0; color:#3e5678; border-radius:7px; }
+QTextBrowser#staffTabContent { background:#ffffff; border:1px solid #dde5f1; border-radius:12px; padding:14px; }

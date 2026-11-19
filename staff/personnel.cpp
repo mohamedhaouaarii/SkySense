@@ -104,24 +104,49 @@ bool Personnel::executer(QSqlQuery &query, bool verifierExistence)
     return true;
 }
 
-// Oracle reserves a unique number even when several application instances add staff.
+// Oracle supplies the sequence number; STAFF_KEY is the visible ID (STF-YYYY-NNN).
+// Never derive the next number from the currently displayed staff table:
+// the same database sequence remains safe across concurrent application instances.
 bool Personnel::genererIdentifiant()
 {
     QSqlQuery query;
-    if (!query.prepare("SELECT PERSONNEL_SEQ.NEXTVAL FROM DUAL")
-        || !query.exec() || !query.next()) {
-        erreur = "Could not generate the staff ID. Check "
-                 "database/05_personnel.sql.\n" + query.lastError().text();
+    if (!query.prepare(
+            "SELECT 'STF-' || TO_CHAR(SYSDATE, 'YYYY') || '-' || "
+            "LPAD(TO_CHAR(PERSONNEL_SEQ.NEXTVAL), 3, '0') FROM DUAL")) {
+        erreur = "Could not prepare staff ID generation: " + query.lastError().text();
         return false;
     }
-    bool ok = false;
-    const qlonglong numero = query.value(0).toLongLong(&ok);
-    if (!ok || numero < 1) {
-        erreur = "Oracle returned an invalid staff ID.";
-        return false;
+
+    // Older imports may already have a formatted ID from before the sequence
+    // was introduced. Skip these values rather than rewriting historical rows.
+    for (int attempt = 0; attempt < 10000; ++attempt) {
+        if (!query.exec() || !query.next()) {
+            erreur = "Could not generate the staff ID. Check PERSONNEL_SEQ: "
+                     + query.lastError().text();
+            return false;
+        }
+        const QString candidate = query.value(0).toString();
+        if (candidate.isEmpty() || candidate.size() > 80) {
+            erreur = "Oracle returned an invalid staff ID.";
+            return false;
+        }
+        QSqlQuery existing;
+        if (!existing.prepare("SELECT 1 FROM STAFF_PERSONNEL WHERE ID_PERSONNEL = :id")) {
+            erreur = existing.lastError().text();
+            return false;
+        }
+        existing.bindValue(":id", candidate);
+        if (!existing.exec()) {
+            erreur = existing.lastError().text();
+            return false;
+        }
+        if (!existing.next()) {
+            id = candidate;
+            return true;
+        }
     }
-    id = QString::number(numero);
-    return true;
+    erreur = "Could not find an unused staff ID after 10000 sequence values.";
+    return false;
 }
 
 // CREATE : an empty ID requests automatic allocation. Existing import IDs stay supported.

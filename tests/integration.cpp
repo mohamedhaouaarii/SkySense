@@ -106,10 +106,27 @@ private slots:
         QVERIFY2(StaffAccounts::save(member.getId(),{},member.getEmail(),"Staff",token,error),qPrintable(error));
         StaffAccounts::Account saved;QVERIFY(StaffAccounts::forMember(member.getId(),saved,error));
         QVERIFY(StaffAccounts::save(member.getId(),saved,member.getEmail(),"Equipment",{},error));
-        QVERIFY2(AppSession::signIn(member.getEmail(),token,error),qPrintable(error));
-        QVERIFY(AppSession::canOpen("Dashboard") && AppSession::canOpen("Equipment"));QVERIFY(!AppSession::canOpen("Staff"));
-        QVERIFY(!StaffAccounts::remove(member.getId(),saved,error));
-        member.setStatut("Inactive");QVERIFY(member.modifier());QVERIFY(!AppSession::signIn(member.getEmail(),token,error));
+        // Every department role has access only to Dashboard and its own module.
+        const QStringList roles=StaffAccounts::managerRoles();
+        const QStringList modules{"Stations","Equipment","Maintenance","Staff","Services"};
+        for (int i=0;i<roles.size();++i) {
+            QVERIFY2(AppSession::signIn(adminEmail(),adminPassword(),error),qPrintable(error));
+            QVERIFY(StaffAccounts::forMember(member.getId(),saved,error));
+            QVERIFY(StaffAccounts::save(member.getId(),saved,member.getEmail(),roles[i],{},error));
+            // Blank password during role change must retain the original credential.
+            QVERIFY2(AppSession::signIn(member.getEmail(),token,error),qPrintable(error));
+            QVERIFY(!AppSession::isAdministrator());
+            QVERIFY(AppSession::canOpen("Dashboard"));
+            for (int j=0;j<modules.size();++j)
+                QCOMPARE(AppSession::canOpen(modules[j]),i==j);
+            QVERIFY(!StaffAccounts::save(member.getId(),saved,member.getEmail(),"Staff","newpassword",error));
+            QVERIFY(!StaffAccounts::remove(member.getId(),saved,error));
+        }
+        member.setStatut("Inactive");QVERIFY(member.modifier());
+        QVERIFY(!AppSession::stillValid());
+        QVERIFY(!AppSession::signIn(member.getEmail(),token,error));
+        AppSession::clear();QVERIFY(!AppSession::active());
+        QVERIFY(!AppSession::canOpen("Dashboard"));
         QVERIFY(AppSession::signIn(adminEmail(),adminPassword(),error));
         QVERIFY(StaffAccounts::forMember(member.getId(),saved,error));QVERIFY(StaffAccounts::remove(member.getId(),saved,error));
         QVERIFY2(member.supprimer(member.getId()),qPrintable(member.derniereErreur()));
@@ -138,7 +155,10 @@ private slots:
         auto *search=window.findChild<QLineEdit*>("workspaceSearch");
         search->setText("STF-2025-012");QCOMPARE(canvas->findChild<QLabel*>("staffDetailName")->text(),QString("Alex Martin"));
         for(auto *b:canvas->findChildren<QPushButton*>())if(b->property("tab").toBool() && b->text()=="Overview"){b->click();break;}
-        AppTheme::instance()->setDark(true);QTest::qWait(50);AppTheme::instance()->setDark(false);
+        AppTheme::instance()->setDark(true);QTest::qWait(50);
+        QVERIFY(canvas->findChild<QWidget*>("staffAccountPanel"));
+        AppTheme::instance()->setDark(false);QTest::qWait(50);
+        // Log out through the existing profile menu action.
         const auto out=qEnvironmentVariable("SKYSENSE_INTEGRATION_PREVIEW");
         if(!out.isEmpty()) QVERIFY(window.grab().save(out));
     }

@@ -58,7 +58,9 @@ static QBrush themeBrush(QBrush b){
     if(b.style()!=Qt::NoBrush && b.texture().isNull())b.setColor(AppTheme::color(b.color(),AppTheme::Role::Surface));
     return b;
 }
-QBrush AppTheme::brush(const QPainter &p,QBrush source){return dark() && themePaintDevice(p)?themeBrush(source):source;}
+QBrush AppTheme::brush(const QPainter &p,QBrush source){
+    return dark() && themePaintDevice(p) ? themeBrush(source) : source;
+}
 
 QString AppTheme::themedStyle(const QString &source) const{
     if(!enabled)return source;
@@ -93,6 +95,8 @@ QString AppTheme::themedStyle(const QString &source) const{
     }
     return result+source.mid(last);
 }
+
+
 static QPixmap themedIconPixmap(QPixmap pm){
     QImage image=pm.toImage().convertToFormat(QImage::Format_ARGB32);
     for(int y=0;y<image.height();++y){auto *row=reinterpret_cast<QRgb*>(image.scanLine(y));for(int x=0;x<image.width();++x){
@@ -144,15 +148,16 @@ void AppTheme::applyIcons(QWidget *w){
 }
 void AppTheme::applyWidget(QWidget *w){
     if(!w)return;
+    const bool effectiveDark=enabled;
     const QString current=w->styleSheet();
     if(!w->property("themeStyleKnown").toBool() || current!=w->property("themeAppliedStyle").toString())w->setProperty("themeSourceStyle",current);
     w->setProperty("themeStyleKnown",true);
-    const QString desired=themedStyle(w->property("themeSourceStyle").toString());
+    const QString desired=effectiveDark?themedStyle(w->property("themeSourceStyle").toString()):w->property("themeSourceStyle").toString();
     w->setProperty("themeAppliedStyle",desired);
     if(current!=desired)w->setStyleSheet(desired);
     if(!w->property("themeOriginalPalette").isValid())w->setProperty("themeOriginalPalette",w->testAttribute(Qt::WA_SetPalette)?w->palette().resolve(lightPalette):lightPalette);
     QPalette palette=w->property("themeOriginalPalette").value<QPalette>();
-    if(enabled){
+    if(effectiveDark){
         palette.setColor(QPalette::Window,QColor("#101c2e"));palette.setColor(QPalette::Base,QColor("#15243a"));
         palette.setColor(QPalette::AlternateBase,QColor("#1c2e46"));palette.setColor(QPalette::Text,QColor("#e5eef9"));
         palette.setColor(QPalette::WindowText,QColor("#e5eef9"));palette.setColor(QPalette::Button,QColor("#223751"));
@@ -164,7 +169,7 @@ void AppTheme::applyWidget(QWidget *w){
     if(w->palette()!=palette)w->setPalette(palette);
     if(auto *view=qobject_cast<QGraphicsView*>(w)){
         if(!view->property("themeSourceBackground").isValid())view->setProperty("themeSourceBackground",view->backgroundBrush());
-        auto b=view->property("themeSourceBackground").value<QBrush>();view->setBackgroundBrush(enabled?themeBrush(b):b);
+        auto b=view->property("themeSourceBackground").value<QBrush>();view->setBackgroundBrush(effectiveDark?themeBrush(b):b);
     }
     applyIcons(w);w->update();
 }
