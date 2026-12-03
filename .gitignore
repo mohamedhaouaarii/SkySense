@@ -1,0 +1,27 @@
+# Qt Creator user-specific settings
+*.user
+*.user.*
+
+# qmake and compiler output
+/build/
+/build-*/
+/debug/
+/release/
+Makefile
+Makefile.*
+*.o
+*.obj
+*.exe
+*.dll
+moc_*.cpp
+moc_*.h
+ui_*.h
+qrc_*.cpp
+
+# Generated service reports
+SkySense_Services*.pdf
+SkySense_Services*.xlsx
+
+# Operating system files
+.DS_Store
+Thumbs.db
