@@ -464,6 +464,13 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
     status->setFixedHeight(46);
     status->setMinimumWidth(0);
     status->setObjectName("equipmentStatus"); status->addItems({"Online","Offline","Maintenance"});
+    auto *maintenanceIntervalDays = new QSpinBox;
+    maintenanceIntervalDays->setObjectName("equipmentMaintenanceIntervalDays");
+    maintenanceIntervalDays->setRange(0, 3650);
+    maintenanceIntervalDays->setSingleStep(30);
+    maintenanceIntervalDays->setSpecialValueText("Not configured");
+    maintenanceIntervalDays->setSuffix(" days");
+    maintenanceIntervalDays->setToolTip("Set the service cycle in days; use 0 when no interval is configured.");
     auto *model=new QLineEdit; model->setObjectName("equipmentModel"); model->setMaxLength(100);
     model->setPlaceholderText("e.g. Vaisala WXT536");
     auto *serial=new QLineEdit; serial->setObjectName("equipmentSerial"); serial->setMaxLength(80);
@@ -481,10 +488,13 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
         model->setText(record->model);
         serial->setText(record->serialNumber);
         location->setText(record->location);
+        maintenanceIntervalDays->setValue(record->maintenanceIntervalDays);
     }
 
     for(auto *editor:{identifier,model,serial,location}) QObject::connect(editor,&QLineEdit::textEdited,&dialog,[&dialog]{dialog.dirty=true;});
     for(QComboBox *editor:{type,station,status}) QObject::connect(editor,&QComboBox::currentIndexChanged,&dialog,[&dialog]{dialog.dirty=true;});
+    QObject::connect(maintenanceIntervalDays, qOverload<int>(&QSpinBox::valueChanged), &dialog,
+                     [&dialog] { dialog.dirty = true; });
     auto field=[](const QString &caption,QWidget *editor,const QString &hint=QString(),bool required=false) {
         auto *container=new QWidget;
         container->setObjectName("dialogField");
@@ -574,6 +584,8 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
     followGrid->addWidget(field("Current Status",status,QString(),true),0,1);
     followGrid->addWidget(field("Measurement Unit",unit,"Set automatically from the equipment type."),1,0);
     followGrid->addWidget(field("Physical Location",location,"Optional · where the device is installed."),1,1);
+    followGrid->addWidget(field("Preventive interval", maintenanceIntervalDays,
+                                "Days between planned services; set this from the manufacturer's guidance."),2,0,1,2);
     followGrid->setAlignment(Qt::AlignTop);
     for(int i=0;i<followGrid->count();++i) followGrid->itemAt(i)->setAlignment(Qt::AlignTop);
     followGrid->setColumnStretch(0,1); followGrid->setColumnStretch(1,1);
@@ -606,7 +618,7 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
     for(auto *editor:{identifier,model,serial,location}) QObject::connect(editor,&QLineEdit::textChanged,validation,&QLabel::clear);
     QObject::connect(station,&QComboBox::currentIndexChanged,validation,&QLabel::clear);
     if(!editing) identifier->setFocus();
-    QObject::connect(saveButton,&QPushButton::clicked,&dialog,[&dialog,&photoData,identifier,model,serial,location,originalId,validation,type,station,unit,status,record,editing,save,oracle]{
+    QObject::connect(saveButton,&QPushButton::clicked,&dialog,[&dialog,&photoData,identifier,model,serial,location,maintenanceIntervalDays,originalId,validation,type,station,unit,status,record,editing,save,oracle]{
         const QString idValue=identifier->text().trimmed().toUpper();
         const QString serialValue=serial->text().trimmed();
         if(idValue.isEmpty()) { validation->setText("Enter the equipment identifier, for example "+identifier->placeholderText().mid(5)+"."); identifier->setFocus(); return; }
@@ -638,6 +650,7 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
         candidate.serialNumber=serialValue;
         candidate.photoBase64=photoData;
         candidate.location=location->text().trimmed();
+        candidate.maintenanceIntervalDays=maintenanceIntervalDays->value();
         const QString check=validateEquipment({candidate});
         if(!check.isEmpty()) { validation->setText(check); return; }
         if(save && !save(candidate)) return;

@@ -34,6 +34,8 @@ QString validateEquipment(const QVector<EquipmentRecord> &records)
         if (!types.contains(r.type) || !statuses.contains(r.status) || r.station.size() > 100 ||
             r.location.size() > 150 || r.unit.size() > 20)
             return "Select a valid equipment type and status, and keep the station, location and unit within their limits.";
+        if (r.maintenanceIntervalDays < 0 || r.maintenanceIntervalDays > 3650)
+            return "The preventive maintenance interval must be between 1 and 3650 days, or left unconfigured.";
         if (!QDateTime::fromString(r.updated, Qt::ISODate).isValid() ||
             QDateTime::fromString(r.updated, Qt::ISODate) > QDateTime::currentDateTime().addSecs(60))
             return "The equipment update date is invalid.";
@@ -147,16 +149,23 @@ bool EquipmentStore::load(const QVector<EquipmentRecord> &initialRecords, QStrin
         }
     } else {
         items = initialRecords;
-        if (items.isEmpty()) items = {
-            {"EQP-001","Weather Station","Alex Martin","", "2026-10-18T21:45:00","Online","Vaisala WXT536","WS536-78421",{}},
-            {"EQP-002","Anemometer","Sophie Chen","m/s","2026-10-18T22:07:00","Maintenance","WindMaster Pro","ANE-20489",{}},
-            {"EQP-003","Rain Gauge","James Wilson","mm","2026-10-12T10:20:00","Offline","RG-200","RG-20470",{}},
-            {"EQP-004","Pyranometer","Emma Davis","W/m²","2026-10-18T10:41:00","Online","SMP10","PYR-49024",{}},
-            {"EQP-005","Barometer","Alex Martin","hPa","2026-10-17T10:15:00","Maintenance","PTB110","BAR-11142",{}},
-            {"EQP-006","Sky Camera","Ryan Kim","","2026-10-18T10:37:00","Online","SkyCam 4K","CAM-38001",{}},
-            {"EQP-007","Weather Station","Sophie Chen","","2026-10-18T09:32:00","Online","Vaisala WXT536","WS536-78422",{}},
-            {"EQP-008","Rain Gauge","Ryan Kim","mm","2026-10-17T11:40:00","Online","RG-200","RG-20471",{}}
-        };
+        if (items.isEmpty()) {
+            items = {
+                {"EQP-001","Weather Station","Alex Martin","", "2026-10-18T21:45:00","Online","Vaisala WXT536","WS536-78421",{}},
+                {"EQP-002","Anemometer","Sophie Chen","m/s","2026-10-18T22:07:00","Maintenance","WindMaster Pro","ANE-20489",{}},
+                {"EQP-003","Rain Gauge","James Wilson","mm","2026-10-12T10:20:00","Offline","RG-200","RG-20470",{}},
+                {"EQP-004","Pyranometer","Emma Davis","W/m²","2026-10-18T10:41:00","Online","SMP10","PYR-49024",{}},
+                {"EQP-005","Barometer","Alex Martin","hPa","2026-10-17T10:15:00","Maintenance","PTB110","BAR-11142",{}},
+                {"EQP-006","Sky Camera","Ryan Kim","","2026-10-18T10:37:00","Online","SkyCam 4K","CAM-38001",{}},
+                {"EQP-007","Weather Station","Sophie Chen","","2026-10-18T09:32:00","Online","Vaisala WXT536","WS536-78422",{}},
+                {"EQP-008","Rain Gauge","Ryan Kim","mm","2026-10-17T11:40:00","Online","RG-200","RG-20471",{}}
+            };
+            // Example cycles for the local preview only; configure real intervals
+            // from the equipment manufacturer's maintenance recommendations.
+            const int exampleIntervals[] = {180, 90, 60, 180, 90, 30, 180, 60};
+            for (int i = 0; i < items.size() && i < 8; ++i)
+                items[i].maintenanceIntervalDays = exampleIntervals[i];
+        }
     }
     nextNumber = 1;
     for (const auto &item : items) nextNumber = qMax(nextNumber, item.id.section('-', -1).toInt() + 1);

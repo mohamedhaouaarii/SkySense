@@ -20,6 +20,7 @@ class Equipement
     QString photoBase64;
     QString location;
     int personnelId = 0;
+    int maintenanceIntervalDays = 0;
 
   public:
     Equipement() = default;
@@ -48,6 +49,8 @@ class Equipement
     void setLocation(const QString &value) { location = value; }
     int getPersonnelId() const { return personnelId; }
     void setPersonnelId(const int &value) { personnelId = value; }
+    int getMaintenanceIntervalDays() const { return maintenanceIntervalDays; }
+    void setMaintenanceIntervalDays(int value) { maintenanceIntervalDays = value; }
 
     bool ajouter(QString *error = nullptr) const;
     bool modifier(const QString &originalId, QString *error = nullptr) const;

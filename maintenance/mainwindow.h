@@ -20,7 +20,7 @@ class QStackedWidget;
 class QPushButton;
 class QSequentialAnimationGroup;
 
-// ============ LOCAL PREVIEW DATA (equipment inventory is not linked to maintenance in Oracle) ============
+// ============ EQUIPMENT DISPLAY DATA (Oracle rows or local preview data) ============
 struct Equipment  { QString id, name, station, model; int health; int intervalDays; };
 
 class MainWindow : public QWidget
@@ -67,15 +67,17 @@ private:
     void exportSheet();                         // B3 (report)
     void exportChecklist();                     // I1 (field checklist PDF)
     void showStats();                           // B4
-    void showPreventive();                      // I2
+    void showPreventive();                      // I2: predict and schedule the next service date.
     void toggleWindowMaximize();
 
     QVector<Equipment> eq;
+    QVector<StationChoice> stations;
     QVector<Technician> techs;
     QVector<Intervention> data;
     MaintenanceModel maintenanceModel;
     QSet<QString> dirtyDetailIds;
     QString selId;
+    QString databaseSetupError;
     quint64 persistenceGeneration = 0;
     bool databaseBacked = false;
     bool databaseSetupRequired = false;

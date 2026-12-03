@@ -1,0 +1,45 @@
+-- Additive migration for the preventive maintenance date forecast.
+-- Connect as the SKYSENSE schema owner before running this script with F5.
+-- Existing equipment rows remain unchanged and start with no interval configured.
+
+SET DEFINE OFF
+SET SERVEROUTPUT ON
+ALTER SESSION SET CURRENT_SCHEMA = SKYSENSE;
+
+DECLARE
+    v_count NUMBER;
+BEGIN
+    SELECT COUNT(*)
+      INTO v_count
+      FROM ALL_TAB_COLUMNS
+     WHERE OWNER = 'SKYSENSE'
+       AND TABLE_NAME = 'EQUIPEMENT'
+       AND COLUMN_NAME = 'MAINTENANCE_INTERVAL_DAYS';
+
+    IF v_count = 0 THEN
+        EXECUTE IMMEDIATE 'ALTER TABLE EQUIPEMENT ADD (MAINTENANCE_INTERVAL_DAYS NUMBER(4))';
+        DBMS_OUTPUT.PUT_LINE('Added EQUIPEMENT.MAINTENANCE_INTERVAL_DAYS');
+    ELSE
+        DBMS_OUTPUT.PUT_LINE('Already present: EQUIPEMENT.MAINTENANCE_INTERVAL_DAYS');
+    END IF;
+
+    SELECT COUNT(*)
+      INTO v_count
+      FROM ALL_CONSTRAINTS
+     WHERE OWNER = 'SKYSENSE'
+       AND TABLE_NAME = 'EQUIPEMENT'
+       AND CONSTRAINT_NAME = 'CK_EQUIPEMENT_MAINT_INTERVAL';
+
+    IF v_count = 0 THEN
+        EXECUTE IMMEDIATE
+            'ALTER TABLE EQUIPEMENT ADD CONSTRAINT CK_EQUIPEMENT_MAINT_INTERVAL '
+            || 'CHECK (MAINTENANCE_INTERVAL_DAYS IS NULL OR '
+            || 'MAINTENANCE_INTERVAL_DAYS BETWEEN 1 AND 3650)';
+        DBMS_OUTPUT.PUT_LINE('Added CK_EQUIPEMENT_MAINT_INTERVAL');
+    ELSE
+        DBMS_OUTPUT.PUT_LINE('Already present: CK_EQUIPEMENT_MAINT_INTERVAL');
+    END IF;
+END;
+/
+
+PROMPT Predictive maintenance interval migration completed.

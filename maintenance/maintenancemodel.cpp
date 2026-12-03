@@ -100,17 +100,31 @@ bool validateIntervention(const Intervention &item, QString *error)
         problem = QStringLiteral("Priorité invalide (High, Medium ou Low).");
     else if (!isOneOf(status, {QStringLiteral("Planned"), QStringLiteral("In Progress"), QStringLiteral("Completed")}))
         problem = QStringLiteral("Statut invalide (Planned, In Progress ou Completed).");
+    else if (item.equipId.trimmed().isEmpty())
+        problem = QStringLiteral("Choisissez un équipement pour cette intervention.");
+    else if (item.stationId.trimmed().isEmpty())
+        problem = QStringLiteral("Choisissez une station pour cette intervention.");
     else if (!item.plannedStart.isValid())
         problem = QStringLiteral("La date prévue est obligatoire et doit être valide.");
+    else if (!item.plannedEnd.isValid() || item.plannedEnd < item.plannedStart)
+        problem = QStringLiteral("La fin prévue doit être égale ou postérieure au début prévu.");
     else if (item.desc.trimmed().size() > kMaxText)
         problem = QStringLiteral("La description est trop longue (%1 caractères max).").arg(kMaxText);
     else if (item.report.trimmed().size() > kMaxText)
         problem = QStringLiteral("Le compte rendu est trop long (%1 caractères max).").arg(kMaxText);
+    else if (status.compare(QStringLiteral("Planned"), Qt::CaseInsensitive) != 0
+             && !item.realStart.isValid())
+        problem = QStringLiteral("La date de début réel est obligatoire pour une intervention commencée.");
+    else if (status.compare(QStringLiteral("Planned"), Qt::CaseInsensitive) != 0
+             && item.realStart > QDateTime::currentDateTime().addSecs(60))
+        problem = QStringLiteral("La date de début réel ne peut pas être dans le futur.");
     else if (status.compare(QStringLiteral("Completed"), Qt::CaseInsensitive) == 0) {
         if (item.report.trimmed().isEmpty())
             problem = QStringLiteral("Un compte rendu est obligatoire pour terminer une intervention.");
         else if (!item.realEnd.isValid())
             problem = QStringLiteral("La date de réalisation est obligatoire pour une intervention terminée.");
+        else if (item.realEnd < item.realStart)
+            problem = QStringLiteral("La fin réelle doit être égale ou postérieure au début réel.");
         else if (item.realEnd > QDateTime::currentDateTime().addSecs(60))
             problem = QStringLiteral("La date de réalisation ne peut pas être dans le futur.");
     }
@@ -127,6 +141,41 @@ QString timestampSql(const QDateTime &dateTime);
 // Vérifications côté Oracle : technicien existant, code et doublon.
 bool checkAgainstDatabase(const QSqlDatabase &db, const Intervention &item, bool isNew, QString *error)
 {
+    QSqlQuery equipment(db);
+    if (!equipment.prepare(QStringLiteral(
+            "SELECT COUNT(*) FROM EQUIPEMENT WHERE IDENTIFIANT_EQUIPEMENT = :identifier"))) {
+        setSqlError(error, equipment);
+        return false;
+    }
+    equipment.bindValue(QStringLiteral(":identifier"), item.equipId.trimmed());
+    if (!equipment.exec() || !equipment.next()) {
+        setSqlError(error, equipment);
+        return false;
+    }
+    if (equipment.value(0).toInt() == 0) {
+        if (error)
+            *error = QStringLiteral("L'équipement choisi n'existe plus dans EQUIPEMENT. Rechargez la liste.");
+        return false;
+    }
+    equipment.finish();
+
+    QSqlQuery station(db);
+    if (!station.prepare(QStringLiteral("SELECT COUNT(*) FROM STATION WHERE ID_STATION = :id"))) {
+        setSqlError(error, station);
+        return false;
+    }
+    station.bindValue(QStringLiteral(":id"), item.stationId.trimmed());
+    if (!station.exec() || !station.next()) {
+        setSqlError(error, station);
+        return false;
+    }
+    if (station.value(0).toInt() == 0) {
+        if (error)
+            *error = QStringLiteral("La station choisie n'existe plus dans STATION. Rechargez la liste.");
+        return false;
+    }
+    station.finish();
+
     const QVector<int> technicians = assignedTechnicians(item);
     for (int technicianId : technicians) {
         QSqlQuery query(db);
@@ -238,6 +287,12 @@ QString completedAtSql(const Intervention &item)
     return timestampSql(completed ? item.realEnd : QDateTime());
 }
 
+QString actualStartSql(const Intervention &item)
+{
+    const bool started = item.status.compare(QStringLiteral("Planned"), Qt::CaseInsensitive) != 0;
+    return timestampSql(started ? item.realStart : QDateTime());
+}
+
 // Prépare INSERT/UPDATE : les colonnes texte vides deviennent NULL dans le SQL.
 QString textSql(const QString &value, const QString &name)
 {
@@ -247,6 +302,8 @@ QString textSql(const QString &value, const QString &name)
 void bindMaintenanceFields(QSqlQuery &query, const Intervention &item)
 {
     query.bindValue(QStringLiteral(":code"), item.id.trimmed());
+    query.bindValue(QStringLiteral(":equipment"), item.equipId.trimmed());
+    query.bindValue(QStringLiteral(":station"), item.stationId.trimmed());
     query.bindValue(QStringLiteral(":title"), item.title.trimmed());
     query.bindValue(QStringLiteral(":priority"), item.priority.trimmed());
     query.bindValue(QStringLiteral(":status"), item.status.trimmed());
@@ -265,8 +322,11 @@ bool MaintenanceModel::loadAll(QVector<Intervention> &items, QString *error) con
 
     QSqlQuery query(db);
     if (!query.exec(QStringLiteral(
-            "SELECT ID_MAINTENANCE, CODE, TITRE, PRIORITE, STATUT, DESCRIPTION, COMPTE_RENDU, "
-            "DATE_PREVUE, DATE_REALISEE FROM MAINTENANCE ORDER BY DATE_PREVUE, ID_MAINTENANCE"))) {
+            "SELECT M.ID_MAINTENANCE, M.CODE, M.TITRE, M.PRIORITE, M.STATUT, M.DESCRIPTION, M.COMPTE_RENDU, "
+            "M.DATE_PREVUE, M.DATE_FIN_PREVUE, M.DATE_DEBUT_REALISEE, M.DATE_REALISEE, "
+            "M.IDENTIFIANT_EQUIPEMENT, M.ID_STATION, S.NOM_STATION "
+            "FROM MAINTENANCE M LEFT JOIN STATION S ON S.ID_STATION = M.ID_STATION "
+            "ORDER BY M.DATE_PREVUE, M.ID_MAINTENANCE"))) {
         setSqlError(error, query);
         return false;
     }
@@ -283,9 +343,16 @@ bool MaintenanceModel::loadAll(QVector<Intervention> &items, QString *error) con
         item.desc = query.value(5).toString();
         item.report = query.value(6).toString();
         item.plannedStart = query.value(7).toDateTime();
-        item.plannedEnd = item.plannedStart;
-        if (!query.value(8).isNull())
-            item.realEnd = query.value(8).toDateTime();
+        item.plannedEnd = query.value(8).toDateTime();
+        if (!item.plannedEnd.isValid())
+            item.plannedEnd = item.plannedStart;
+        if (!query.value(9).isNull())
+            item.realStart = query.value(9).toDateTime();
+        if (!query.value(10).isNull())
+            item.realEnd = query.value(10).toDateTime();
+        item.equipId = query.value(11).toString();
+        item.stationId = query.value(12).toString();
+        item.stationName = query.value(13).toString();
         rowForId.insert(item.databaseId, loaded.size());
         loaded.append(item);
     }
@@ -346,6 +413,57 @@ bool MaintenanceModel::loadTechnicians(QVector<Technician> &items, QString *erro
     return true;
 }
 
+bool MaintenanceModel::loadEquipmentChoices(QVector<EquipmentChoice> &items, QString *error) const
+{
+    const QSqlDatabase db = database(error);
+    if (!db.isValid() || !db.isOpen())
+        return false;
+
+    QSqlQuery query(db);
+    if (!query.exec(QStringLiteral(
+            "SELECT IDENTIFIANT_EQUIPEMENT, TYPE_EQUIPEMENT, MODELE, EMPLACEMENT, STATUT, "
+            "NVL(MAINTENANCE_INTERVAL_DAYS, 0) "
+            "FROM EQUIPEMENT ORDER BY IDENTIFIANT_EQUIPEMENT"))) {
+        setSqlError(error, query);
+        return false;
+    }
+
+    QVector<EquipmentChoice> loaded;
+    while (query.next()) {
+        EquipmentChoice equipment;
+        equipment.id = query.value(0).toString();
+        equipment.type = query.value(1).toString();
+        equipment.model = query.value(2).toString();
+        equipment.location = query.value(3).toString();
+        equipment.status = query.value(4).toString();
+        equipment.maintenanceIntervalDays = query.value(5).toInt();
+        loaded.append(equipment);
+    }
+    items = loaded;
+    clearError(error);
+    return true;
+}
+
+bool MaintenanceModel::loadStationChoices(QVector<StationChoice> &items, QString *error) const
+{
+    const QSqlDatabase db = database(error);
+    if (!db.isValid() || !db.isOpen())
+        return false;
+
+    QSqlQuery query(db);
+    if (!query.exec(QStringLiteral("SELECT ID_STATION, NOM_STATION FROM STATION ORDER BY NOM_STATION"))) {
+        setSqlError(error, query);
+        return false;
+    }
+
+    QVector<StationChoice> loaded;
+    while (query.next())
+        loaded.append({query.value(0).toString(), query.value(1).toString()});
+    items = loaded;
+    clearError(error);
+    return true;
+}
+
 bool MaintenanceModel::insert(Intervention &item, QString *error) const
 {
     QSqlDatabase db = database(error);
@@ -392,11 +510,13 @@ bool MaintenanceModel::insert(Intervention &item, QString *error) const
 
         QSqlQuery query(db);
         const QString sql = QStringLiteral(
-            "INSERT INTO MAINTENANCE (ID_MAINTENANCE, CODE, TITRE, DATE_PREVUE, DATE_REALISEE, "
+            "INSERT INTO MAINTENANCE (ID_MAINTENANCE, CODE, TITRE, IDENTIFIANT_EQUIPEMENT, ID_STATION, "
+            "DATE_PREVUE, DATE_FIN_PREVUE, DATE_DEBUT_REALISEE, DATE_REALISEE, "
             "PRIORITE, STATUT, DESCRIPTION, COMPTE_RENDU) VALUES "
-            "(%1, :code, :title, %2, %3, :priority, :status, %4, %5)")
+            "(%1, :code, :title, :equipment, :station, %2, %3, %4, %5, :priority, :status, %6, %7)")
             .arg(item.databaseId)
-            .arg(timestampSql(item.plannedStart), completedAtSql(item),
+            .arg(timestampSql(item.plannedStart), timestampSql(item.plannedEnd),
+                 actualStartSql(item), completedAtSql(item),
                  textSql(item.desc, QStringLiteral("description")),
                  textSql(item.report, QStringLiteral("report")));
         if (!query.prepare(sql)) {
@@ -465,10 +585,12 @@ bool MaintenanceModel::update(const Intervention &item, QString *error) const
 
     QSqlQuery query(db);
     const QString sql = QStringLiteral(
-        "UPDATE MAINTENANCE SET CODE = :code, TITRE = :title, DATE_PREVUE = %1, "
-        "DATE_REALISEE = %2, PRIORITE = :priority, STATUT = :status, "
-        "DESCRIPTION = %3, COMPTE_RENDU = %4 WHERE ID_MAINTENANCE = %5")
-        .arg(timestampSql(item.plannedStart), completedAtSql(item),
+        "UPDATE MAINTENANCE SET CODE = :code, TITRE = :title, IDENTIFIANT_EQUIPEMENT = :equipment, ID_STATION = :station, "
+        "DATE_PREVUE = %1, DATE_FIN_PREVUE = %2, DATE_DEBUT_REALISEE = %3, DATE_REALISEE = %4, "
+        "PRIORITE = :priority, STATUT = :status, DESCRIPTION = %5, COMPTE_RENDU = %6 "
+        "WHERE ID_MAINTENANCE = %7")
+        .arg(timestampSql(item.plannedStart), timestampSql(item.plannedEnd),
+             actualStartSql(item), completedAtSql(item),
              textSql(item.desc, QStringLiteral("description")),
              textSql(item.report, QStringLiteral("report")))
         .arg(item.databaseId);

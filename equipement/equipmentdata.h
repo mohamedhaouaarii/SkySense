@@ -14,6 +14,7 @@ struct EquipmentRecord {
     QString photoBase64{};
     QString location{};
     int personnelId = 0;
+    int maintenanceIntervalDays = 0; // 0 means no preventive interval is configured.
 };
 using EquipmentPersonChoice = QPair<int, QString>;
 

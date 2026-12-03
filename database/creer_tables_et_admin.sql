@@ -1,6 +1,6 @@
 -- =====================================================================
---  SkySense - schema Oracle conforme a SCHEMA_APPROUVE_PROFA.pdf
---  (identique a "UML diagrams (4).pdf").
+--  SkySense - schema Oracle approuve, etendu pour le CRUD Maintenance.
+--  La base comprend l'extension de liaison Maintenance et des quatre dates.
 --
 --  A executer connecte en tant que SKYSENSE (SQL Developer ou SQL*Plus) :
 --      sqlplus SKYSENSE@XE @skysense_schema_profa.sql
@@ -8,6 +8,10 @@
 --
 --  ATTENTION : ce script SUPPRIME les tables SkySense existantes avant de recreer
 --  le schema approuve. A n'executer que sur une base neuve ou a reinitialiser.
+--
+--  Extension app : MAINTENANCE references EQUIPEMENT et STATION et conserve
+--  les dates de debut/fin planifiees et reelles. Pour une base existante, utiliser
+--  database/upgrade_maintenance_links.sql plutot que de reinitialiser.
 --
 --  Choix a valider avec l'enseignante (voir database/NOTES_SCHEMA.md) :
 --   * noms SERVICE : TYPE_SERVICE et DUREE_REELLE (diagramme) au lieu de
@@ -103,22 +107,34 @@ CREATE TABLE EQUIPEMENT (
     DATE_DERNIERE_MAJ      TIMESTAMP,
     PHOTO                  BLOB,
     ID_PERSONNEL           NUMBER(10)    NOT NULL,
+    MAINTENANCE_INTERVAL_DAYS NUMBER(4),
     CONSTRAINT PK_EQUIPEMENT PRIMARY KEY (IDENTIFIANT_EQUIPEMENT),
-    CONSTRAINT FK_EQUIPEMENT_PERSONNEL FOREIGN KEY (ID_PERSONNEL) REFERENCES PERSONNEL (ID_PERSONNEL)
+    CONSTRAINT FK_EQUIPEMENT_PERSONNEL FOREIGN KEY (ID_PERSONNEL) REFERENCES PERSONNEL (ID_PERSONNEL),
+    CONSTRAINT CK_EQUIPEMENT_MAINT_INTERVAL CHECK (
+        MAINTENANCE_INTERVAL_DAYS IS NULL OR MAINTENANCE_INTERVAL_DAYS BETWEEN 1 AND 3650
+    )
 );
 
 CREATE TABLE MAINTENANCE (
-    ID_MAINTENANCE NUMBER(10)    NOT NULL,
-    CODE           VARCHAR2(30)  NOT NULL,
-    TITRE          VARCHAR2(150) NOT NULL,
-    DATE_PREVUE    TIMESTAMP,
-    DATE_REALISEE  TIMESTAMP,
-    PRIORITE       VARCHAR2(20),
-    STATUT         VARCHAR2(30),
-    DESCRIPTION    CLOB,
-    COMPTE_RENDU   CLOB,
+    ID_MAINTENANCE       NUMBER(10)    NOT NULL,
+    CODE                 VARCHAR2(30)  NOT NULL,
+    TITRE                VARCHAR2(150) NOT NULL,
+    IDENTIFIANT_EQUIPEMENT VARCHAR2(30),
+    ID_STATION           VARCHAR2(30),
+    DATE_PREVUE          TIMESTAMP,
+    DATE_FIN_PREVUE      TIMESTAMP,
+    DATE_DEBUT_REALISEE  TIMESTAMP,
+    DATE_REALISEE        TIMESTAMP,
+    PRIORITE             VARCHAR2(20),
+    STATUT               VARCHAR2(30),
+    DESCRIPTION          CLOB,
+    COMPTE_RENDU         CLOB,
     CONSTRAINT PK_MAINTENANCE PRIMARY KEY (ID_MAINTENANCE),
-    CONSTRAINT UQ_MAINTENANCE_CODE UNIQUE (CODE)
+    CONSTRAINT UQ_MAINTENANCE_CODE UNIQUE (CODE),
+    CONSTRAINT FK_MAINTENANCE_EQUIPEMENT FOREIGN KEY (IDENTIFIANT_EQUIPEMENT)
+        REFERENCES EQUIPEMENT (IDENTIFIANT_EQUIPEMENT),
+    CONSTRAINT FK_MAINTENANCE_STATION FOREIGN KEY (ID_STATION)
+        REFERENCES STATION (ID_STATION)
 );
 
 CREATE TABLE SERVICE (
@@ -171,6 +187,8 @@ CREATE INDEX IX_EQUIPEMENT_PERSONNEL ON EQUIPEMENT (ID_PERSONNEL);
 CREATE INDEX IX_GERER_STATION ON GERER (ID_STATION);
 CREATE INDEX IX_AFFECTER_SERVICE ON AFFECTER (ID_SERVICE);
 CREATE INDEX IX_REALISER_MAINTENANCE ON REALISER (ID_MAINTENANCE);
+CREATE INDEX IX_MAINTENANCE_EQUIPMENT ON MAINTENANCE (IDENTIFIANT_EQUIPEMENT);
+CREATE INDEX IX_MAINTENANCE_STATION ON MAINTENANCE (ID_STATION);
 
 -- ---------------------------------------------------------------------
 -- 4. Donnees de demonstration (coherentes avec les cardinalites)
@@ -200,20 +218,26 @@ INSERT INTO GERER VALUES (5, 'VAL-07');
 INSERT INTO GERER VALUES (6, 'PLA-08');
 
 -- EQUIPEMENT (SUIVRE 1,1) : chaque equipement a exactement un responsable.
-INSERT INTO EQUIPEMENT VALUES ('EQP-001', 'WS536-78421', 'Weather Station', 'Vaisala WXT536', NULL, 'North tower, rooftop', 'Online', TIMESTAMP '2026-10-18 21:45:00', NULL, 1);
-INSERT INTO EQUIPEMENT VALUES ('EQP-002', 'ANE-20489', 'Anemometer', 'WindMaster Pro', 'm/s', 'Mast 2, 10 m', 'Maintenance', TIMESTAMP '2026-10-18 22:07:00', NULL, 2);
-INSERT INTO EQUIPEMENT VALUES ('EQP-003', 'RG-20470', 'Rain Gauge', 'RG-200', 'mm', 'Open field, east', 'Offline', TIMESTAMP '2026-10-12 10:20:00', NULL, 5);
-INSERT INTO EQUIPEMENT VALUES ('EQP-004', 'PYR-49024', 'Pyranometer', 'SMP10', 'W/m' || UNISTR('\00B2'), 'Solar platform', 'Online', TIMESTAMP '2026-10-18 10:41:00', NULL, 4);
-INSERT INTO EQUIPEMENT VALUES ('EQP-005', 'BAR-11142', 'Barometer', 'PTB110', 'hPa', 'Instrument shelter', 'Maintenance', TIMESTAMP '2026-10-17 10:15:00', NULL, 3);
-INSERT INTO EQUIPEMENT VALUES ('EQP-006', 'CAM-38001', 'Sky Camera', 'SkyCam 4K', NULL, 'Camera mast', 'Online', TIMESTAMP '2026-10-18 10:37:00', NULL, 2);
-INSERT INTO EQUIPEMENT VALUES ('EQP-007', 'WS536-78422', 'Weather Station', 'Vaisala WXT536', NULL, 'Warehouse, shelf A', 'Online', TIMESTAMP '2026-10-18 09:32:00', NULL, 1);
-INSERT INTO EQUIPEMENT VALUES ('EQP-008', 'RG-20471', 'Rain Gauge', 'RG-200', 'mm', 'Warehouse, shelf B', 'Online', TIMESTAMP '2026-10-17 11:40:00', NULL, 3);
+-- Sample cycles are for the demo only; adjust them to the manufacturer's guidance.
+INSERT INTO EQUIPEMENT VALUES ('EQP-001', 'WS536-78421', 'Weather Station', 'Vaisala WXT536', NULL, 'North tower, rooftop', 'Online', TIMESTAMP '2026-10-18 21:45:00', NULL, 1, 180);
+INSERT INTO EQUIPEMENT VALUES ('EQP-002', 'ANE-20489', 'Anemometer', 'WindMaster Pro', 'm/s', 'Mast 2, 10 m', 'Maintenance', TIMESTAMP '2026-10-18 22:07:00', NULL, 2, 90);
+INSERT INTO EQUIPEMENT VALUES ('EQP-003', 'RG-20470', 'Rain Gauge', 'RG-200', 'mm', 'Open field, east', 'Offline', TIMESTAMP '2026-10-12 10:20:00', NULL, 5, 60);
+INSERT INTO EQUIPEMENT VALUES ('EQP-004', 'PYR-49024', 'Pyranometer', 'SMP10', 'W/m' || UNISTR('\00B2'), 'Solar platform', 'Online', TIMESTAMP '2026-10-18 10:41:00', NULL, 4, 180);
+INSERT INTO EQUIPEMENT VALUES ('EQP-005', 'BAR-11142', 'Barometer', 'PTB110', 'hPa', 'Instrument shelter', 'Maintenance', TIMESTAMP '2026-10-17 10:15:00', NULL, 3, 90);
+INSERT INTO EQUIPEMENT VALUES ('EQP-006', 'CAM-38001', 'Sky Camera', 'SkyCam 4K', NULL, 'Camera mast', 'Online', TIMESTAMP '2026-10-18 10:37:00', NULL, 2, 30);
+INSERT INTO EQUIPEMENT VALUES ('EQP-007', 'WS536-78422', 'Weather Station', 'Vaisala WXT536', NULL, 'Warehouse, shelf A', 'Online', TIMESTAMP '2026-10-18 09:32:00', NULL, 1, 180);
+INSERT INTO EQUIPEMENT VALUES ('EQP-008', 'RG-20471', 'Rain Gauge', 'RG-200', 'mm', 'Warehouse, shelf B', 'Online', TIMESTAMP '2026-10-17 11:40:00', NULL, 3, 60);
 
-INSERT INTO MAINTENANCE VALUES (1, 'MT-2026-001', 'Weather station calibration', TIMESTAMP '2026-10-31 19:58:00', NULL, 'High', 'Planned', 'Calibrate the sensors of the main weather station.', NULL);
-INSERT INTO MAINTENANCE VALUES (2, 'MT-2026-002', 'Anemometer inspection', TIMESTAMP '2026-10-29 18:58:00', NULL, 'Medium', 'In Progress', 'Inspect bearings and cabling.', NULL);
-INSERT INTO MAINTENANCE VALUES (3, 'MT-2026-003', 'Rain gauge cleaning', TIMESTAMP '2026-10-28 13:58:00', NULL, 'High', 'Planned', 'Clean the funnel and the tipping bucket.', NULL);
-INSERT INTO MAINTENANCE VALUES (4, 'MT-2026-004', 'Barometer replacement check', TIMESTAMP '2026-10-20 09:00:00', TIMESTAMP '2026-10-20 11:00:00', 'Low', 'Completed', 'Check drift against the reference.', 'Drift within tolerance, no replacement needed.');
-INSERT INTO MAINTENANCE VALUES (5, 'MT-2026-005', 'Camera lens cleaning', TIMESTAMP '2026-11-03 10:00:00', NULL, 'Low', 'Planned', 'Clean the dome and check focus.', NULL);
+INSERT INTO MAINTENANCE (ID_MAINTENANCE, CODE, TITRE, IDENTIFIANT_EQUIPEMENT, ID_STATION, DATE_PREVUE, DATE_FIN_PREVUE, DATE_DEBUT_REALISEE, DATE_REALISEE, PRIORITE, STATUT, DESCRIPTION, COMPTE_RENDU)
+VALUES (1, 'MT-2026-001', 'Weather station calibration', 'EQP-001', 'ALP-03', TIMESTAMP '2026-10-31 19:58:00', TIMESTAMP '2026-10-31 21:58:00', NULL, NULL, 'High', 'Planned', 'Calibrate the sensors of the main weather station.', NULL);
+INSERT INTO MAINTENANCE (ID_MAINTENANCE, CODE, TITRE, IDENTIFIANT_EQUIPEMENT, ID_STATION, DATE_PREVUE, DATE_FIN_PREVUE, DATE_DEBUT_REALISEE, DATE_REALISEE, PRIORITE, STATUT, DESCRIPTION, COMPTE_RENDU)
+VALUES (2, 'MT-2026-002', 'Anemometer inspection', 'EQP-002', 'COA-01', TIMESTAMP '2026-10-29 18:58:00', TIMESTAMP '2026-10-29 20:58:00', TIMESTAMP '2026-10-29 19:05:00', NULL, 'Medium', 'In Progress', 'Inspect bearings and cabling.', NULL);
+INSERT INTO MAINTENANCE (ID_MAINTENANCE, CODE, TITRE, IDENTIFIANT_EQUIPEMENT, ID_STATION, DATE_PREVUE, DATE_FIN_PREVUE, DATE_DEBUT_REALISEE, DATE_REALISEE, PRIORITE, STATUT, DESCRIPTION, COMPTE_RENDU)
+VALUES (3, 'MT-2026-003', 'Rain gauge cleaning', 'EQP-003', 'FOR-12', TIMESTAMP '2026-10-28 13:58:00', TIMESTAMP '2026-10-28 15:58:00', NULL, NULL, 'High', 'Planned', 'Clean the funnel and the tipping bucket.', NULL);
+INSERT INTO MAINTENANCE (ID_MAINTENANCE, CODE, TITRE, IDENTIFIANT_EQUIPEMENT, ID_STATION, DATE_PREVUE, DATE_FIN_PREVUE, DATE_DEBUT_REALISEE, DATE_REALISEE, PRIORITE, STATUT, DESCRIPTION, COMPTE_RENDU)
+VALUES (4, 'MT-2026-004', 'Barometer replacement check', 'EQP-005', 'DES-05', TIMESTAMP '2026-10-20 09:00:00', TIMESTAMP '2026-10-20 11:00:00', TIMESTAMP '2026-10-20 09:10:00', TIMESTAMP '2026-10-20 11:00:00', 'Low', 'Completed', 'Check drift against the reference.', 'Drift within tolerance, no replacement needed.');
+INSERT INTO MAINTENANCE (ID_MAINTENANCE, CODE, TITRE, IDENTIFIANT_EQUIPEMENT, ID_STATION, DATE_PREVUE, DATE_FIN_PREVUE, DATE_DEBUT_REALISEE, DATE_REALISEE, PRIORITE, STATUT, DESCRIPTION, COMPTE_RENDU)
+VALUES (5, 'MT-2026-005', 'Camera lens cleaning', 'EQP-006', 'COA-01', TIMESTAMP '2026-11-03 10:00:00', TIMESTAMP '2026-11-03 12:00:00', NULL, NULL, 'Low', 'Planned', 'Clean the dome and check focus.', NULL);
 
 -- REALISER : chaque maintenance est realisee par au moins un membre du personnel (1,n).
 INSERT INTO REALISER VALUES (3, 1);

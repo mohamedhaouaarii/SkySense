@@ -63,15 +63,18 @@ void bindRecord(QSqlQuery &query, const EquipmentRecord &record)
     query.bindValue(QStringLiteral(":photo"), nullablePhoto(record.photoBase64));
     query.bindValue(QStringLiteral(":personnel"), record.personnelId > 0 ? QVariant(record.personnelId)
                                                                        : QVariant(QMetaType::fromType<int>()));
+    query.bindValue(QStringLiteral(":intervalDays"), record.maintenanceIntervalDays > 0
+                                                          ? QVariant(record.maintenanceIntervalDays)
+                                                          : QVariant(QMetaType::fromType<int>()));
 }
 
 QString insertSql()
 {
     return QStringLiteral(
         "INSERT INTO EQUIPEMENT (IDENTIFIANT_EQUIPEMENT, NUMERO_SERIE, TYPE_EQUIPEMENT, MODELE, UNITE, "
-        "EMPLACEMENT, STATUT, DATE_DERNIERE_MAJ, PHOTO, ID_PERSONNEL) "
+        "EMPLACEMENT, STATUT, DATE_DERNIERE_MAJ, PHOTO, ID_PERSONNEL, MAINTENANCE_INTERVAL_DAYS) "
         "VALUES (:identifier, :serial, :type, :model, :unit, :location, :status, :updated, :photo, "
-        ":personnel)");
+        ":personnel, :intervalDays)");
 }
 } // namespace
 
@@ -110,6 +113,7 @@ bool Equipement::charger(QVector<EquipmentRecord> *records, QString *error) cons
         const QByteArray photo = query.value(9).toByteArray();
         record.photoBase64 = photo.isEmpty() ? QString() : QString::fromLatin1(photo.toBase64());
         record.personnelId = query.value(10).isNull() ? 0 : query.value(10).toInt();
+        record.maintenanceIntervalDays = query.value(11).isNull() ? 0 : query.value(11).toInt();
         loaded.append(record);
     }
     *records = loaded;
@@ -181,7 +185,8 @@ bool Equipement::modifier(const QString &originalId, QString *error) const
     if (!query.prepare(
             QStringLiteral("UPDATE EQUIPEMENT SET NUMERO_SERIE=:serial, TYPE_EQUIPEMENT=:type, MODELE=:model, "
                            "UNITE=:unit, EMPLACEMENT=:location, STATUT=:status, DATE_DERNIERE_MAJ=:updated, "
-                           "PHOTO=:photo, ID_PERSONNEL=:personnel WHERE IDENTIFIANT_EQUIPEMENT=:identifier")))
+                           "PHOTO=:photo, ID_PERSONNEL=:personnel, MAINTENANCE_INTERVAL_DAYS=:intervalDays "
+                           "WHERE IDENTIFIANT_EQUIPEMENT=:identifier")))
     {
         setQueryError(error, query);
         return false;
@@ -277,7 +282,8 @@ QSqlQueryModel *Equipement::afficher(QString *error) const
     // SUIVRE : le libelle du responsable est lu par jointure sur #ID_PERSONNEL.
     model->setQuery(QStringLiteral("SELECT E.IDENTIFIANT_EQUIPEMENT, E.TYPE_EQUIPEMENT, "
                                    "TRIM(P.PRENOM || ' ' || P.NOM), E.EMPLACEMENT, E.UNITE, E.DATE_DERNIERE_MAJ, "
-                                   "E.STATUT, E.MODELE, E.NUMERO_SERIE, E.PHOTO, E.ID_PERSONNEL FROM EQUIPEMENT E "
+                                   "E.STATUT, E.MODELE, E.NUMERO_SERIE, E.PHOTO, E.ID_PERSONNEL, "
+                                   "E.MAINTENANCE_INTERVAL_DAYS FROM EQUIPEMENT E "
                                    "LEFT JOIN PERSONNEL P ON P.ID_PERSONNEL=E.ID_PERSONNEL "
                                    "ORDER BY E.IDENTIFIANT_EQUIPEMENT"),
                     Connection::createInstance().database());
@@ -299,6 +305,7 @@ QSqlQueryModel *Equipement::afficher(QString *error) const
     model->setHeaderData(8, Qt::Horizontal, QStringLiteral("Numero de serie"));
     model->setHeaderData(9, Qt::Horizontal, QStringLiteral("Photo"));
     model->setHeaderData(10, Qt::Horizontal, QStringLiteral("ID personnel"));
+    model->setHeaderData(11, Qt::Horizontal, QStringLiteral("Maintenance interval (days)"));
     if (error)
         error->clear();
     return model;
@@ -311,7 +318,8 @@ bool sameEquipmentRecord(const EquipmentRecord &a, const EquipmentRecord &b)
     return a.id == b.id && a.type == b.type && a.station == b.station && a.unit == b.unit &&
            a.updated == b.updated && a.status == b.status && a.model == b.model &&
            a.serialNumber == b.serialNumber && a.photoBase64 == b.photoBase64 && a.location == b.location &&
-           a.personnelId == b.personnelId;
+           a.personnelId == b.personnelId &&
+           a.maintenanceIntervalDays == b.maintenanceIntervalDays;
 }
 } // namespace
 
@@ -382,6 +390,7 @@ Equipement::Equipement(const EquipmentRecord &valeur)
     this->photoBase64 = valeur.photoBase64;
     this->location = valeur.location;
     this->personnelId = valeur.personnelId;
+    this->maintenanceIntervalDays = valeur.maintenanceIntervalDays;
 }
 
 EquipmentRecord Equipement::getDonnees() const
@@ -398,6 +407,7 @@ EquipmentRecord Equipement::getDonnees() const
     valeur.photoBase64 = this->photoBase64;
     valeur.location = this->location;
     valeur.personnelId = this->personnelId;
+    valeur.maintenanceIntervalDays = this->maintenanceIntervalDays;
     return valeur;
 }
 
@@ -414,6 +424,7 @@ void Equipement::setDonnees(const EquipmentRecord &valeur)
     this->photoBase64 = valeur.photoBase64;
     this->location = valeur.location;
     this->personnelId = valeur.personnelId;
+    this->maintenanceIntervalDays = valeur.maintenanceIntervalDays;
 }
 
 // Lecture seule pour le tableau de bord (meme principe que afficher()).

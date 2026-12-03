@@ -1,4 +1,4 @@
-# SkySense — alignement sur le schéma approuvé (29/10/2026)
+# SkySense — schéma Oracle et extension Maintenance (15/11/2026)
 
 Référence : `SCHEMA_APPROUVE_PROFA.pdf`, identique à `UML diagrams (4).pdf`.
 
@@ -14,8 +14,8 @@ Référence : `SCHEMA_APPROUVE_PROFA.pdf`, identique à `UML diagrams (4).pdf`.
 |---|---|---|
 | STATION | ID_STATION | — |
 | PERSONNEL | ID_PERSONNEL | CIN UNIQUE NOT NULL |
-| EQUIPEMENT | IDENTIFIANT_EQUIPEMENT | ID_PERSONNEL NOT NULL → PERSONNEL (SUIVRE 1,1) |
-| MAINTENANCE | ID_MAINTENANCE | CODE UNIQUE NOT NULL |
+| EQUIPEMENT | IDENTIFIANT_EQUIPEMENT | ID_PERSONNEL NOT NULL → PERSONNEL (SUIVRE 1,1); MAINTENANCE_INTERVAL_DAYS (optionnel) |
+| MAINTENANCE | ID_MAINTENANCE | CODE UNIQUE NOT NULL, IDENTIFIANT_EQUIPEMENT → EQUIPEMENT, ID_STATION → STATION |
 | SERVICE | ID_SERVICE | — |
 | GERER | (ID_PERSONNEL, ID_STATION) | → PERSONNEL, → STATION |
 | AFFECTER | (ID_PERSONNEL, ID_SERVICE) | → PERSONNEL, → SERVICE |
@@ -29,8 +29,11 @@ Référence : `SCHEMA_APPROUVE_PROFA.pdf`, identique à `UML diagrams (4).pdf`.
    Choix retenu : `TYPE_SERVICE` et `DUREE_REELLE` (MCD). Unité des durées : minutes (non précisée).
 4. Typos du relationnel non reprises : `nomstation` → `NOM_STATION`, `identifiant_equipment` →
    `IDENTIFIANT_EQUIPEMENT`, `date_dernier_maj` (MCD) / `date_derniere_maj` → `DATE_DERNIERE_MAJ`, `staut` → `STATUT`.
-5. **Aucun lien MAINTENANCE–ÉQUIPEMENT** : le champ « Equipment » d'une intervention n'est plus enregistré
-   (il reste visible mais désactivé en mode Oracle). À confirmer.
+5. Le schéma approuvé d'origine n'avait pas de lien MAINTENANCE–ÉQUIPEMENT ou MAINTENANCE–STATION. L'application ajoute
+   `IDENTIFIANT_EQUIPEMENT` et `ID_STATION` comme clés étrangères nullables vers EQUIPEMENT et STATION. Le formulaire demande
+   un équipement et une station pour toute nouvelle intervention; les liens sont conservés dans Oracle. Pour une base existante, exécuter
+   `upgrade_maintenance_links.sql` une seule fois; les interventions historiques gardent leurs valeurs NULL
+   jusqu'à ce qu'un équipement et une station leur soient attribués dans l'application.
 6. **Aucun lien SERVICE–STATION** : la station d'un service n'est plus enregistrée (champ désactivé en mode Oracle).
 7. **Champs SERVICE hors schéma** : quantité, tarif unitaire et checklist restent dans l'interface
    (calcul du coût estimé, cases à cocher) mais **ne sont pas enregistrés**. À garder, dériver ou retirer ?
@@ -56,3 +59,20 @@ Référence : `SCHEMA_APPROUVE_PROFA.pdf`, identique à `UML diagrams (4).pdf`.
 15. **SERVICE : titre unique et attribut PRIX (ajout au schéma, à faire valider)** : contrainte
     `UQ_SERVICE_TITRE UNIQUE (TITRE)` et colonne `PRIX NUMBER(10,2)` facultative, contrôlée par
     `CK_SERVICE_PRIX` (prix positif ou nul). Script d'ajout non destructif : `ajout_prix_titre_service.sql`.
+
+## Extension Maintenance
+
+`MAINTENANCE` conserve aussi `DATE_FIN_PREVUE` et `DATE_DEBUT_REALISEE`; `DATE_PREVUE` reste le début prévu
+et `DATE_REALISEE` la fin réelle. La station sélectionnée est conservée dans `ID_STATION` et l'équipement dans
+`IDENTIFIANT_EQUIPEMENT`. `database/skysense_schema_profa.sql` crée directement cette structure dans une nouvelle
+base. Pour une base déjà utilisée, `database/upgrade_maintenance_links.sql` ajoute les colonnes, les clés étrangères
+et les index sans supprimer de données.
+
+La prévision I2 utilise `EQUIPEMENT.MAINTENANCE_INTERVAL_DAYS` et la date réelle
+de fin de la dernière intervention terminée. Pour une base existante, le script
+additif `database/upgrade_maintenance_prediction.sql` ajoute la colonne et une
+contrainte de plage (1–3650 jours); les équipements existants restent sans
+intervalle jusqu'à sa configuration dans Equipment → Edit Equipment.
+
+Le formulaire Équipement propose et enregistre déjà les six types visibles dans l'interface : Weather Station,
+Anemometer, Rain Gauge, Pyranometer, Barometer et Sky Camera.

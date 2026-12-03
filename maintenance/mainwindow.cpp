@@ -148,9 +148,10 @@ class MaintenanceTable final : public QTableWidget {
 public:
     MaintenanceTable() : QTableWidget(0,8) {
         setObjectName("maintenanceTableWidget");
+        setColumnHidden(0, true); // Keep the ID value for Qt actions, but do not show the column.
         verticalHeader()->hide();
-        verticalHeader()->setDefaultSectionSize(52);
-        horizontalHeader()->setFixedHeight(40);
+        verticalHeader()->setDefaultSectionSize(44);
+        horizontalHeader()->setFixedHeight(32);
         horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
         horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
         horizontalHeader()->setSectionsClickable(true);
@@ -159,6 +160,7 @@ public:
         setSelectionBehavior(QAbstractItemView::SelectRows);
         setSelectionMode(QAbstractItemView::SingleSelection);
         setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+        setMinimumWidth(0);
         setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     }
     void updateTableGeometry() {
@@ -179,7 +181,7 @@ public:
             setColumnWidth(flex[i],base[flex[i]]+add); allocated+=add;
         }
         for(int c : {0,3,7}) setColumnWidth(c,base[c]);
-        setFixedHeight(40+qMax(2,qMin(rowCount(),15))*52+18);
+        setFixedHeight(32+qMax(2,qMin(rowCount(),15))*44+10);
     }
 protected:
     void resizeEvent(QResizeEvent *event) override {
@@ -337,9 +339,10 @@ private:
 // =====================================================================
 class InterventionDialog : public QDialog {
 public:
-    InterventionDialog(const QVector<Equipment> &eq, const QVector<Technician> &techs,
+    InterventionDialog(const QVector<Equipment> &eq, const QVector<StationChoice> &stationChoices,
+                       const QVector<Technician> &techs,
                        const Intervention *it, bool oracleMode, QWidget *parent)
-        : QDialog(parent), eqs(eq), oracleMode(oracleMode) {
+        : QDialog(parent), eqs(eq), stations(stationChoices), oracleMode(oracleMode) {
         setObjectName("interventionDialog");
         setAttribute(Qt::WA_StyledBackground, true);
         setWindowTitle(it ? "Edit intervention" : "Add intervention");
@@ -348,18 +351,35 @@ public:
         f->setHorizontalSpacing(16);
         f->setVerticalSpacing(10);
         f->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-        cEq = new QComboBox; for (const auto &e : eq) cEq->addItem(e.name + " — " + e.station, e.id);
-        lSt = new QLabel;
+        cEq = new QComboBox;
+        cEq->addItem("Select equipment", QVariant());
+        for (const auto &e : eq) {
+            const QString equipmentLabel = oracleMode
+                ? QStringLiteral("%1 — %2 — %3").arg(e.id, e.name, e.model)
+                : e.name + " — " + e.station;
+            cEq->addItem(equipmentLabel, e.id);
+        }
+        if (oracleMode && eq.isEmpty()) {
+            cEq->setItemText(0, "No equipment found in Oracle");
+            cEq->setEnabled(false);
+        }
+        cStation = new QComboBox;
+        cStation->addItem("Select station", QVariant());
+        for (const StationChoice &station : stations) {
+            const QString label = oracleMode ? station.name + " — " + station.id : station.name;
+            cStation->addItem(label, station.id);
+        }
         cTech = new QComboBox;
+        cTech->addItem("Select technician", QVariant());
         for (const auto &t : techs)
             if (t.active && (t.certified || oracleMode)) cTech->addItem(t.name, t.id);
-        cTech->setEditable(!oracleMode);
+        cTech->setEditable(false);
         cTech->setInsertPolicy(QComboBox::NoInsert);
-        if (cTech->lineEdit()) {
-            cTech->lineEdit()->setMaxLength(120);
-            cTech->lineEdit()->setPlaceholderText("Choose or type a technician name");
+        cTech->setCurrentIndex(0);
+        if (oracleMode && cTech->count() == 1) {
+            cTech->setItemText(0, "No active technicians found in Oracle");
+            cTech->setEnabled(false);
         }
-        cTech->setCurrentIndex(-1);
         cPr = new QComboBox; cPr->addItems({"High", "Medium", "Low"});
         cSt = new QComboBox; cSt->addItems({"Planned", "In Progress", "Completed"});
         const QDateTime actualNow = QDateTime::currentDateTime();
@@ -371,34 +391,32 @@ public:
         eTitle->setPlaceholderText("Enter intervention title"); eTitle->setMaxLength(150);
         eDesc = new QLineEdit; eDesc->setMaxLength(500); eRep = new QPlainTextEdit; eRep->setFixedHeight(70);
         f->addRow("Intervention title", eTitle);
-        f->addRow("Equipment", cEq); f->addRow("Associated station", lSt); f->addRow("Technician", cTech);
+        f->addRow("Equipment", cEq); f->addRow("Associated station", cStation); f->addRow("Technician", cTech);
         f->addRow("Priority", cPr); f->addRow("Status", cSt); f->addRow("Planned start", dPS);
         f->addRow("Planned end", dPE); f->addRow("Actual start", dRS); f->addRow("Actual end", dRE);
         f->addRow("Description", eDesc); f->addRow("Work report", eRep);
         if (oracleMode) {
-            cEq->setEnabled(false);
-            cEq->setToolTip("The approved Oracle schema has no maintenance-to-equipment relationship.");
-            lSt->setText("Not linked in the approved Oracle schema");
-            dPE->setEnabled(false);
-            dRS->setEnabled(false);
-            if (QLabel *label = qobject_cast<QLabel *>(f->labelForField(cEq))) label->setText("Equipment (not stored)");
-            if (QLabel *label = qobject_cast<QLabel *>(f->labelForField(dPE))) label->setText("Planned end (not stored)");
-            if (QLabel *label = qobject_cast<QLabel *>(f->labelForField(dRS))) label->setText("Actual start (not stored)");
-            dPE->setToolTip("The approved Oracle schema stores DATE_PREVUE only.");
-            dRS->setToolTip("The approved Oracle schema stores DATE_REALISEE only.");
+            cEq->setToolTip("Choose a registered equipment item. The selection is saved in Oracle.");
+            cStation->setToolTip("Choose the station associated with this intervention. The selection is saved in Oracle.");
+            dPE->setToolTip("Saved in Oracle as the planned end date.");
+            dRS->setToolTip("Saved in Oracle as the actual start date.");
             cTech->setToolTip("Saved through the MAINTENANCE–REALISER–PERSONNEL relationship.");
         }
         auto sync = [this] {
-            int i = cEq->currentIndex(); if (i >= 0) lSt->setText(eqs[i].station);
             QString s = cSt->currentText();
-            dRS->setEnabled(!this->oracleMode && s != "Planned");
-            dRE->setEnabled(s == "Completed");
+            dRS->setEnabled(true);
+            dRE->setEnabled(true);
             eRep->setEnabled(s == "Completed");
         };
         connect(cEq, QOverload<int>::of(&QComboBox::currentIndexChanged), this, sync);
         connect(cSt, QOverload<int>::of(&QComboBox::currentIndexChanged), this, sync);
         if (it) {
-            cEq->setCurrentIndex(qMax(0, cEq->findData(it->equipId))); cTech->setCurrentText(it->tech);
+            const int equipmentIndex = it->equipId.trimmed().isEmpty() ? 0 : cEq->findData(it->equipId);
+            cEq->setCurrentIndex(qMax(0, equipmentIndex)); cTech->setCurrentText(it->tech);
+            int stationIndex = it->stationId.trimmed().isEmpty() ? -1 : cStation->findData(it->stationId);
+            if (stationIndex < 0 && !it->stationName.trimmed().isEmpty())
+                stationIndex = cStation->findText(it->stationName, Qt::MatchContains);
+            cStation->setCurrentIndex(qMax(0, stationIndex));
             if (!cTech->isEditable()) {
                 int technicianIndex = cTech->findData(it->technicianId);
                 if (technicianIndex < 0 && it->technicianId > 0) {
@@ -413,6 +431,14 @@ public:
             if (it->realEnd.isValid()) dRE->setDateTime(it->realEnd);
             eTitle->setText(it->title); eDesc->setText(it->desc); eRep->setPlainText(it->report);
         }
+        connect(dRS, &QDateTimeEdit::dateTimeChanged, this, [this] {
+            if (cSt->currentText() == "Planned")
+                cSt->setCurrentText("In Progress");
+        });
+        connect(dRE, &QDateTimeEdit::dateTimeChanged, this, [this] {
+            if (cSt->currentText() != "Completed")
+                cSt->setCurrentText("Completed");
+        });
         sync();
         auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
         bb->button(QDialogButtonBox::Ok)->setText("Save");
@@ -423,15 +449,19 @@ public:
     }
     Intervention result() const {
         Intervention r; QString s = cSt->currentText();
-        r.equipId = oracleMode ? QString() : cEq->currentData().toString();
+        r.equipId = cEq->currentData().toString();
+        r.stationId = cStation->currentData().toString();
+        r.stationName = cStation->currentText().section(" — ", 0, 0).trimmed();
+        if (!oracleMode)
+            r.stationName = cStation->currentText();
         r.title = eTitle->text().trimmed(); r.tech = cTech->currentText().trimmed();
         r.technicianId = oracleMode ? cTech->currentData().toInt() : 0;
         if (r.technicianId > 0) r.technicianIds.append(r.technicianId);
         r.priority = cPr->currentText(); r.status = s; r.desc = eDesc->text().trimmed();
         r.plannedStart = dPS->dateTime();
-        r.plannedEnd = oracleMode ? r.plannedStart : dPE->dateTime();
+        r.plannedEnd = dPE->dateTime();
         r.report = eRep->toPlainText().trimmed();
-        if (!oracleMode && s != "Planned") r.realStart = dRS->dateTime();
+        if (s != "Planned") r.realStart = dRS->dateTime();
         if (s == "Completed") r.realEnd = dRE->dateTime();
         return r;
     }
@@ -439,10 +469,14 @@ private:
     bool validate() {
         QString s = cSt->currentText(), err;
         if (eTitle->text().trimmed().isEmpty())        err = "Enter a title for this intervention.";
+        else if (cEq->currentIndex() <= 0 || cEq->currentData().toString().trimmed().isEmpty()) err = "Choose an equipment item for this intervention.";
+        else if (cStation->currentIndex() <= 0 || cStation->currentData().toString().trimmed().isEmpty()) err = "Choose a station for this intervention.";
         else if (cTech->currentText().trimmed().isEmpty()
+                 || cTech->currentIndex() <= 0
                  || (oracleMode && cTech->currentData().toInt() <= 0)) err = "Choose an active staff member for this intervention.";
-        else if (!oracleMode && dPE->dateTime() < dPS->dateTime()) err = "The planned end must be at or after the planned start.";
-        else if (!oracleMode && s == "Completed" && dRE->dateTime() < dRS->dateTime()) err = "The actual end must be at or after the actual start.";
+        else if (dPE->dateTime() < dPS->dateTime()) err = "The planned end must be at or after the planned start.";
+        else if (s != "Planned" && dRS->dateTime() > QDateTime::currentDateTime().addSecs(60)) err = "The actual start cannot be in the future.";
+        else if (s == "Completed" && dRE->dateTime() < dRS->dateTime()) err = "The actual end must be at or after the actual start.";
         else if (s == "Completed" && eRep->toPlainText().trimmed().isEmpty()) err = "A work report is required to complete an intervention.";
         else if (s == "Completed" && dRE->dateTime() > QDateTime::currentDateTime().addSecs(60)) err = "The completion date cannot be in the future.";
         else if (eRep->toPlainText().trimmed().size() > 3900 || eDesc->text().trimmed().size() > 500) err = "The description or work report is too long.";
@@ -450,7 +484,8 @@ private:
         return true;
     }
     QVector<Equipment> eqs;
-    QComboBox *cEq, *cTech, *cPr, *cSt; QLabel *lSt;
+    QVector<StationChoice> stations;
+    QComboBox *cEq, *cStation, *cTech, *cPr, *cSt;
     QDateTimeEdit *dPS, *dPE, *dRS, *dRE; QLineEdit *eTitle, *eDesc; QPlainTextEdit *eRep;
     bool oracleMode = false;
 };
@@ -475,13 +510,13 @@ QDialog#interventionDialog QLabel{color:#26364f;font-weight:600;}
 #windowClose:pressed{background:#b50f1b;color:white;}
 #bar{background:rgba(255,255,255,235);border-bottom:1px solid #e6eaf2;} #bar QLabel{background:transparent;}
 #card{background:white;border:1px solid #e0ebf8;border-radius:12px;} #card QLabel,#card QCheckBox{background:transparent;}
-QLabel#maintenanceTitle{font-size:34px;font-weight:700;color:#080d2d;background:transparent;}
-QLabel#maintenanceSubtitle{font-size:16px;color:#5d77ad;background:transparent;}
-QLineEdit,QComboBox,QDateTimeEdit,QPlainTextEdit{background:#ffffff;color:#17366f;border:1px solid #d7e5f7;border-radius:7px;padding:7px 12px;font-size:13px;selection-background-color:#d6ecff;selection-color:white;}
+QLabel#maintenanceTitle{font-size:30px;font-weight:700;color:#080d2d;background:transparent;}
+QLabel#maintenanceSubtitle{font-size:14px;color:#5d77ad;background:transparent;}
+QLineEdit,QComboBox,QDateTimeEdit,QPlainTextEdit{background:#ffffff;color:#17366f;border:1px solid #d7e5f7;border-radius:7px;padding:5px 10px;font-size:12px;selection-background-color:#d6ecff;selection-color:white;}
 QComboBox QAbstractItemView{background:white;color:#17243a;selection-background-color:#e3edff;selection-color:#153f88;outline:0;}
 QLineEdit:disabled,QComboBox:disabled,QDateTimeEdit:disabled,QPlainTextEdit:disabled{background:#f0f3f7;color:#56647a;border-color:#d7dee9;}
-QCheckBox{color:#24334c;spacing:7px;}
-QPushButton,QToolButton{background:white;border:1px solid #d6e5f7;border-radius:8px;padding:7px 14px;font-size:13px;color:#091b40;}
+QCheckBox{color:#24334c;spacing:6px;font-size:11px;}
+QPushButton,QToolButton{background:white;border:1px solid #d6e5f7;border-radius:8px;padding:5px 12px;font-size:12px;color:#091b40;}
 QPushButton:hover,QToolButton:hover{background:#e3edff;border:1px solid #6b9cff;color:#153f88;}
 QPushButton:pressed,QToolButton:pressed{background:#c5d9ff;border:1px solid #1f6fe5;color:#103a83;}
 QPushButton[clickFlash="true"],QToolButton[clickFlash="true"]{background:#c5d9ff;border:1px solid #1f6fe5;color:#103a83;}
@@ -489,7 +524,7 @@ QPushButton#primary{background:#0785ff;color:white;border:1px solid #087aff;font
 QPushButton#danger{color:#b42318;border-color:#f3c2c2;} QPushButton#danger:hover{background:#fde2e2;border-color:#e98d8d;color:#981b13;} QPushButton#danger[clickFlash="true"]{background:#f6caca;border-color:#d92d2d;color:#8e1710;}
 QPushButton#nav[clickFlash="true"]{background:#326fe0;color:white;}
 QToolButton::menu-indicator{image:none;}
-QTableWidget{background:white;border:none;color:#17243a;selection-background-color:#dfeaff;selection-color:#111827;font-size:13px;}
+QTableWidget{background:white;border:none;color:#17243a;selection-background-color:#dfeaff;selection-color:#111827;font-size:12px;}
 QTableWidget::item{border-bottom:1px solid #eef1f6;}
 QHeaderView::section{background:#ffffff;border:none;border-bottom:1px solid #e0ebf8;padding:9px 8px;font-weight:600;color:#17366f;font-size:12px;}
 QTableWidget QWidget{background:transparent;}
@@ -511,10 +546,10 @@ QFrame#kpi{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #ffffff,stop:1 
 QFrame#kpi[tone="blue"]{border-top-color:#56aaff;} QFrame#kpi[tone="red"]{border-top-color:#ff7486;} QFrame#kpi[tone="green"]{border-top-color:#41c895;} QFrame#kpi[tone="purple"]{border-top-color:#9b7bff;}
 QLabel#maintenanceKpiIcon{background:#eaf5ff;color:#0878df;border:1px solid #cce6ff;border-radius:24px;font-size:20px;font-weight:700;}
 QLabel#maintenanceKpiIcon[tone="red"]{background:#fff0f1;color:#d92d2d;border-color:#ffd0d4;} QLabel#maintenanceKpiIcon[tone="green"]{background:#e8fbf1;color:#087f4f;border-color:#b9efd2;} QLabel#maintenanceKpiIcon[tone="purple"]{background:#f4f0ff;color:#7948df;border-color:#ddd2ff;}
-QLabel#maintenanceKpiTitle{font-size:13px;font-weight:600;color:#173052;}
-QLabel#maintenanceKpiSub{font-size:12px;font-weight:600;color:#476388;}
+QLabel#maintenanceKpiTitle{font-size:12px;font-weight:600;color:#173052;}
+QLabel#maintenanceKpiSub{font-size:11px;font-weight:600;color:#476388;}
 QLabel#maintenanceKpiSub[tone="red"]{color:#d92d2d;} QLabel#maintenanceKpiSub[tone="green"]{color:#087f4f;} QLabel#maintenanceKpiSub[tone="purple"]{color:#7948df;}
-QTableWidget{background:#ffffff;border:1px solid #dce8f6;border-radius:10px;color:#17243a;selection-background-color:#e3f1ff;selection-color:#0b3971;font-size:13px;}
+QTableWidget{background:#ffffff;border:1px solid #dce8f6;border-radius:10px;color:#17243a;selection-background-color:#e3f1ff;selection-color:#0b3971;font-size:12px;}
 QTableWidget::item{border-bottom:1px solid #edf2f9;padding:4px 8px;}
 QTableWidget::item:hover{background:#f1f8ff;}
 QHeaderView::section{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #fbfdff,stop:1 #f0f6fd);border:none;border-bottom:1px solid #dce8f6;padding:10px 8px;font-weight:700;color:#17366f;font-size:12px;}
@@ -536,7 +571,11 @@ MainWindow::MainWindow(QWidget *parent, bool embedded) : QWidget(parent), embedd
     if (embeddedMode) { auto *topBar = buildTopBar(); topBar->hide(); layout->addWidget(topBar); }
     auto *scroll = new QScrollArea(this);
     scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    maintenancePage->setMinimumWidth(0);
+    maintenancePage->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     scroll->setWidget(maintenancePage);
     layout->addWidget(scroll, 1);
     QFile managementTheme(":/styles/equipment.qss");
@@ -550,17 +589,27 @@ MainWindow::MainWindow(QWidget *parent, bool embedded) : QWidget(parent), embedd
     if (Connection::createInstance().isConnected()) {
         QVector<Intervention> storedInterventions;
         QVector<Technician> storedTechnicians;
+        QVector<EquipmentChoice> storedEquipment;
+        QVector<StationChoice> storedStations;
         QString error;
         if (maintenanceModel.loadAll(storedInterventions, &error)
-            && maintenanceModel.loadTechnicians(storedTechnicians, &error)) {
+            && maintenanceModel.loadTechnicians(storedTechnicians, &error)
+            && maintenanceModel.loadEquipmentChoices(storedEquipment, &error)
+            && maintenanceModel.loadStationChoices(storedStations, &error)) {
             data = storedInterventions;
             techs = storedTechnicians;
+            stations = storedStations;
             eq.clear();
+            for (const EquipmentChoice &choice : storedEquipment) {
+                const QString name = choice.type.trimmed().isEmpty()
+                                         ? QStringLiteral("Equipment") : choice.type.trimmed();
+                eq.append({choice.id, name,
+                           choice.location.trimmed().isEmpty() ? QStringLiteral("Location not specified") : choice.location,
+                           choice.model, -1, choice.maintenanceIntervalDays});
+            }
             databaseBacked = true;
             ensureOracleLookupData();
             selId = data.isEmpty() ? QString() : data.first().id;
-            if (auto *actionsTitle = findChild<QLabel *>("maintenanceActionsTitle"))
-                actionsTitle->setText("Checklist (not stored in Oracle)");
             for (QCheckBox *action : findChildren<QCheckBox *>())
                 action->setEnabled(false);
         } else {
@@ -569,12 +618,15 @@ MainWindow::MainWindow(QWidget *parent, bool embedded) : QWidget(parent), embedd
             data.clear();
             selId.clear();
             databaseSetupRequired = true;
+            databaseSetupError = error;
             if (saveDetailsButton) saveDetailsButton->setEnabled(false);
             if (completeInterventionButton) completeInterventionButton->setEnabled(false);
             QTimer::singleShot(0, this, [this, error] {
                 showMessage(this, QMessageBox::Warning, "Maintenance tables not ready",
-                    "Oracle is connected, but the approved MAINTENANCE, REALISER, or PERSONNEL tables could not be read. "
-                    "The integrated module uses the schema in database/skysense_schema_profa.sql.\n\n"
+                    "Oracle is connected, but the MAINTENANCE, REALISER, PERSONNEL, EQUIPEMENT, or STATION tables could not be read. "
+                    "For an existing database, run database/upgrade_maintenance_links.sql and "
+                    "database/upgrade_maintenance_prediction.sql first. For a new database, use "
+                    "database/skysense_schema_profa.sql.\n\n"
                     "Do not create a separate MAINTENANCE_INTERVENTION table. Check the Oracle error and the existing "
                     "table columns in SQL Developer.\n\n"
                     "Oracle message: " + error);
@@ -672,7 +724,9 @@ QWidget *MainWindow::buildTopBar()
 QWidget *MainWindow::buildMaintenancePage()
 {
     auto *page = new QWidget; page->setObjectName("page");
-    auto *root = new QVBoxLayout(page); root->setContentsMargins(24, 14, 24, 22); root->setSpacing(12);
+    page->setMinimumWidth(0);
+    auto *root = new QVBoxLayout(page); root->setContentsMargins(16, 6, 16, 8); root->setSpacing(6);
+    root->setSizeConstraint(QLayout::SetNoConstraint);
 
     // ---- Header and primary actions
     auto *headSection = new QWidget(page); headSection->setObjectName("maintenanceHeader"); prepareFadeIn(headSection);
@@ -680,7 +734,7 @@ QWidget *MainWindow::buildMaintenancePage()
     auto *tb = new QVBoxLayout; tb->setSpacing(0);
     auto *t = new QLabel("Maintenance"); t->setObjectName("maintenanceTitle");
     auto *s = new QLabel("Plan maintenance work and track service across your weather network.");
-    s->setObjectName("maintenanceSubtitle");
+    s->setObjectName("maintenanceSubtitle"); s->setWordWrap(true); s->setMinimumWidth(0);
     prepareFadeIn(t); prepareFadeIn(s);
     tb->addWidget(t); tb->addWidget(s);
     head->addLayout(tb); head->addStretch();
@@ -708,7 +762,7 @@ QWidget *MainWindow::buildMaintenancePage()
     connect(addInterventionButton, &QPushButton::clicked, this, &MainWindow::onAdd);
     for (QWidget *w : {(QWidget *)bPdf, (QWidget *)bStats, (QWidget *)topEditButton,
                        (QWidget *)topDeleteButton, (QWidget *)addInterventionButton}) {
-        w->setFixedHeight(52); actionRow->addWidget(w);
+        w->setFixedHeight(42); actionRow->addWidget(w);
     }
     bPdf->setMinimumWidth(148); bStats->setMinimumWidth(132); topEditButton->setMinimumWidth(100);
     topDeleteButton->setMinimumWidth(112); addInterventionButton->setMinimumWidth(172);
@@ -719,6 +773,7 @@ QWidget *MainWindow::buildMaintenancePage()
     auto *filterSection = new QWidget(page); filterSection->setObjectName("maintenanceFilters"); prepareFadeIn(filterSection);
     auto *fl = new QHBoxLayout(filterSection); fl->setContentsMargins(0, 0, 0, 0);
     search = new QLineEdit; search->setPlaceholderText("Search intervention ID, title, equipment or technician...");
+    search->setMinimumWidth(0);
     search->setClearButtonEnabled(true); search->addAction(maintenanceIcon("search", QColor("#5d77ad")), QLineEdit::LeadingPosition);
     fStatus = new QComboBox; fStatus->addItems({"All statuses", "Planned", "In Progress", "Overdue", "Completed"});
     fPeriod = new QComboBox; fPeriod->addItems({"All periods", "Today", "Next 7 days", "Last 30 days"});
@@ -726,8 +781,10 @@ QWidget *MainWindow::buildMaintenancePage()
     auto *clearFilters = new QPushButton("Clear filters"); clearFilters->setObjectName("clearMaintenanceFilters");
     clearFilters->setProperty("link", true);
     for (auto *control : {static_cast<QWidget *>(search), static_cast<QWidget *>(fStatus),
-                          static_cast<QWidget *>(fPeriod), static_cast<QWidget *>(fSort), static_cast<QWidget *>(clearFilters)})
-        control->setMinimumHeight(48);
+                          static_cast<QWidget *>(fPeriod), static_cast<QWidget *>(fSort), static_cast<QWidget *>(clearFilters)}) {
+        control->setMinimumHeight(38);
+        control->setMinimumWidth(0);
+    }
     fl->setSpacing(10);
     fl->addWidget(search, 1); fl->addWidget(fStatus); fl->addWidget(fPeriod); fl->addWidget(fSort); fl->addWidget(clearFilters);
     root->addWidget(filterSection);
@@ -750,16 +807,18 @@ QWidget *MainWindow::buildMaintenancePage()
         f->setProperty("role", "metric");
         f->setProperty("tone", ks[i].tone);
         f->setProperty("maintenanceKpiIndex", i); prepareFadeIn(f);
-        f->setMinimumHeight(148);
-        auto *hl = new QHBoxLayout(f); hl->setContentsMargins(14,14,12,12); hl->setSpacing(12);
+        f->setMinimumHeight(108);
+        auto *hl = new QHBoxLayout(f); hl->setContentsMargins(11,10,9,9); hl->setSpacing(9);
         hl->addWidget(new MaintenanceGlyph(ks[i].symbol,ks[i].accent),0,Qt::AlignTop);
         auto *bx = new QVBoxLayout; bx->setSpacing(4);
-        auto *tt = new QLabel(ks[i].title); tt->setProperty("role","metricTitle"); bx->addWidget(tt);
+        auto *tt = new QLabel(ks[i].title); tt->setProperty("role","metricTitle");
+        tt->setWordWrap(true); tt->setMinimumWidth(0); bx->addWidget(tt);
         auto *numbers = new QHBoxLayout; numbers->setSpacing(6);
         kVal[i] = new QLabel("0"); kVal[i]->setObjectName("maintenanceKpiValue"); kVal[i]->setProperty("role","number");
         kTotal[i] = new QLabel; kTotal[i]->setObjectName("maintenanceKpiTotal"); kTotal[i]->setProperty("role","muted");
         numbers->addWidget(kVal[i]); numbers->addWidget(kTotal[i],1,Qt::AlignBottom); bx->addLayout(numbers);
         kSub[i] = new QLabel; kSub[i]->setObjectName("maintenanceKpiSub"); kSub[i]->setProperty("role","trend");
+        kSub[i]->setWordWrap(true); kSub[i]->setMinimumWidth(0);
         kSub[i]->setProperty("tone",ks[i].tone); bx->addWidget(kSub[i]); hl->addLayout(bx,1);
         if(i>0) { kMeter[i]=new MaintenanceRing(ks[i].accent); kMeter[i]->setObjectName("maintenanceMetricRing"); hl->addWidget(kMeter[i],0,Qt::AlignVCenter); }
         kl->addWidget(f);
@@ -789,18 +848,30 @@ QWidget *MainWindow::buildDetailCard()
 {
     auto *section = new QWidget; section->setObjectName("maintenanceDetail");
     auto *sectionLayout = new QVBoxLayout(section); sectionLayout->setContentsMargins(0, 0, 0, 0);
-    auto *d = new QFrame; d->setProperty("role","card"); addCardShadow(d); auto *dl = new QHBoxLayout(d); dl->setSpacing(18);
-    auto *img = new QLabel; img->setPixmap(QPixmap(":/images/station.jpg").scaled(150, 110, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation).copy(0, 0, 150, 110)); img->setFixedSize(150, 110);
-    dId = new QLabel; dId->setStyleSheet("font-size:17px;font-weight:800;");
-    dSt = new QLabel; dName = new QLabel; dName->setStyleSheet("font-weight:700;font-size:14px;");
-    dWhen = new QLabel; dInfo = new QLabel; dInfo->setWordWrap(true); dInfo->setStyleSheet("color:#4b5563;");
-    auto *r = new QHBoxLayout; r->addWidget(dId); r->addWidget(dSt); r->addStretch(); r->addWidget(dWhen);
-    auto *info = new QVBoxLayout; info->addLayout(r); info->addWidget(dName); info->addWidget(dInfo); info->addStretch();
+    auto *d = new QFrame; d->setProperty("role","card"); addCardShadow(d); auto *dl = new QHBoxLayout(d); dl->setSpacing(10);
+    auto *img = new QLabel; img->setPixmap(QPixmap(":/images/station.jpg").scaled(110, 80, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation).copy(0, 0, 110, 80)); img->setFixedSize(110, 80);
+    dId = new QLabel; dId->setStyleSheet("font-size:14px;font-weight:800;");
+    dSt = new QLabel; dName = new QLabel; dName->setStyleSheet("font-weight:700;font-size:12px;");
+    dName->setWordWrap(true); dName->setMinimumWidth(0);
+    dWhen = new QLabel; dWhen->setWordWrap(true); dWhen->setMinimumWidth(0); dWhen->setStyleSheet("font-size:10px;");
+    dInfo = new QLabel; dInfo->setWordWrap(true); dInfo->setStyleSheet("color:#4b5563;font-size:10px;");
+    auto *r = new QHBoxLayout; r->setSpacing(6); r->addWidget(dId); r->addWidget(dSt); r->addStretch(); r->addWidget(dWhen);
+    auto *info = new QVBoxLayout; info->setSpacing(3); info->addLayout(r); info->addWidget(dName); info->addWidget(dInfo); info->addStretch();
     dl->addWidget(img); dl->addLayout(info, 3);
 
-    auto *rc = new QVBoxLayout; auto *rt = new QLabel("Recommended actions");
+    auto *rc = new QVBoxLayout; rc->setSpacing(4); auto *rt = new QLabel("Recommended actions");
     rt->setObjectName("maintenanceActionsTitle"); rt->setStyleSheet("font-weight:700;");
-    rc->addWidget(rt); auto *g = new QGridLayout;
+    auto *recommendedHeader = new QHBoxLayout;
+    recommendedHeader->addWidget(rt);
+    recommendedHeader->addStretch();
+    auto *predictButton = new QPushButton("Predict next date");
+    predictButton->setObjectName("predictNextMaintenanceButton");
+    predictButton->setToolTip("Estimate the next service date from the last completed intervention and the equipment interval.");
+    predictButton->setFixedHeight(26);
+    connect(predictButton, &QPushButton::clicked, this, &MainWindow::showPreventive);
+    recommendedHeader->addWidget(predictButton);
+    rc->addLayout(recommendedHeader);
+    auto *g = new QGridLayout;
     const QStringList at = {"Clean and inspect the solar panel", "Check and calibrate the sensors",
                             "Check the communication signal", "Verify data after maintenance"};
     for (int i = 0; i < 4; ++i) {
@@ -811,18 +882,21 @@ QWidget *MainWindow::buildDetailCard()
             markDetailsDirty();
         });
     }
+    g->setVerticalSpacing(3);
     rc->addLayout(g);
     notes = new QPlainTextEdit; notes->setPlaceholderText("Work report / notes for this intervention...");
-    notes->setFixedHeight(56);
+    notes->setFixedHeight(36);
     connect(notes, &QPlainTextEdit::textChanged, this, [this] {
         int k = idxOf(selId); if (k >= 0) data[k].report = notes->toPlainText();
         if (k >= 0) markDetailsDirty();
     });
     auto *bl = new QVBoxLayout;
     saveDetailsButton = new QPushButton("Save notes & actions");
+    saveDetailsButton->setFixedHeight(28);
     saveDetailsButton->setEnabled(false);
     connect(saveDetailsButton, &QPushButton::clicked, this, &MainWindow::saveSelectedDetails);
     completeInterventionButton = new QPushButton("Mark as completed"); completeInterventionButton->setObjectName("primary"); completeInterventionButton->setProperty("maintenanceCompleteAction", true);
+    completeInterventionButton->setFixedHeight(28);
     connect(completeInterventionButton, &QPushButton::clicked, this, &MainWindow::onComplete);
     bl->addWidget(saveDetailsButton);
     bl->addWidget(completeInterventionButton);
@@ -983,12 +1057,23 @@ void MainWindow::seedData()
         {"EQP-003","Rain Gauge","FOR-12 — Pine Forest","RG-200",35,60},
         {"EQP-004","Pyranometer","VAL-07 — Green Valley","SMP10",85,180},
         {"EQP-005","Barometer","ALP-03 — Alpine Ridge","PTB110",65,90}};
+    stations={{"ALP-03","ALP-03 — Alpine Ridge"}, {"COA-01","COA-01 — Coastal Bay"},
+              {"FOR-12","FOR-12 — Pine Forest"}, {"VAL-07","VAL-07 — Green Valley"}};
     techs={{"Alex Martin",true,true},{"Sophie Chen",true,true},{"James Wilson",true,true},{"Emma Davis",true,true},{"Ryan Kim",true,true}};
     data.clear(); selId.clear();
     const QDateTime now=QDateTime::currentDateTime();
     auto addDemo=[&](int number,const QString &equipment,const QString &technician,const QString &priority,const QString &status,int offsetHours,const QString &title) {
         Intervention item; item.id=QString("MT-%1-%2").arg(now.date().year()).arg(number,3,10,QChar('0'));
         item.equipId=equipment; item.title=title; item.tech=technician; item.priority=priority; item.status=status; item.desc=title; item.plannedStart=now.addSecs(offsetHours*3600); item.plannedEnd=item.plannedStart.addSecs(7200);
+        for (const StationChoice &station : stations) {
+            for (const Equipment &equipmentRow : eq) {
+                if (equipmentRow.id == equipment && equipmentRow.station == station.name) {
+                    item.stationId = station.id;
+                    item.stationName = station.name;
+                    break;
+                }
+            }
+        }
         if(status!="Planned") item.realStart=item.plannedStart;
         if(status=="Completed") {item.realEnd=item.plannedEnd;item.report="Equipment inspected and verified.";}
         data.append(item);
@@ -1003,14 +1088,15 @@ void MainWindow::seedData()
 
 void MainWindow::ensureOracleLookupData()
 {
-    // MAINTENANCE has no equipment foreign key in the approved schema. Keep a
-    // clear display placeholder instead of implying a stored equipment link.
+    // Retain display options for legacy rows whose equipment was not linked
+    // before the Oracle schema upgrade. New and edited interventions require
+    // a real equipment row.
     for (const Intervention &item : data) {
         if (!equip(item.equipId)) {
             const bool linked = !item.equipId.trimmed().isEmpty();
-            const QString label = linked ? item.equipId : QStringLiteral("No equipment link");
-            eq.append({item.equipId, label, QStringLiteral("Not stored in Oracle"),
-                       QStringLiteral("Approved schema"), -1, 0});
+            if (linked)
+                eq.append({item.equipId, QStringLiteral("Unavailable equipment"),
+                           QStringLiteral("No equipment location"), QString(), -1, 0});
         }
 
         bool technicianFound = false;
@@ -1039,10 +1125,11 @@ int MainWindow::idxOf(const QString &id) const
     return -1;
 }
 qint64 MainWindow::delayHours(const Intervention &it) const
-{   // The approved Oracle schema stores only DATE_PREVUE, so that is the due timestamp.
-    if (!it.plannedStart.isValid()) return 0;
+{
+    const QDateTime due = it.plannedEnd.isValid() ? it.plannedEnd : it.plannedStart;
+    if (!due.isValid()) return 0;
     QDateTime ref = (it.status == "Completed" && it.realEnd.isValid()) ? it.realEnd : QDateTime::currentDateTime();
-    qint64 s = it.plannedStart.secsTo(ref);
+    qint64 s = due.secsTo(ref);
     return s > 0 ? s / 3600 : 0;
 }
 QString MainWindow::effStatus(const Intervention &it) const
@@ -1058,6 +1145,7 @@ QVector<int> MainWindow::filtered() const
         const auto &it = data[i]; const Equipment *e = equip(it.equipId); QString st = effStatus(it);
         QString hay = it.id + " " + it.title + " " + it.tech + " " + st + " " + it.priority;
         if (e) hay += " " + e->name + " " + e->station;
+        hay += " " + it.stationName;
         hay = hay.toLower();
         if (!q.isEmpty() && !hay.contains(q)) continue;
         if (fStatus->currentIndex() > 0 && st != fStatus->currentText()) continue;
@@ -1116,17 +1204,18 @@ void MainWindow::refresh()
         QFont idFont=table->font(); idFont.setWeight(QFont::DemiBold); idi->setFont(idFont); table->setItem(r, 0, idi);
         for (int c = 1; c < 8; ++c) table->setItem(r, c, new QTableWidgetItem);
         const QString shownTitle=it.title.trimmed().isEmpty()?QStringLiteral("Title not recorded"):it.title.trimmed();
-        const QString location = databaseBacked
-                                     ? QStringLiteral("Equipment and station not linked in Oracle")
-                                     : e ? "Equipment " + e->name + " · Station " + e->station
-                                         : QStringLiteral("Equipment not linked");
+        const QString location = e
+                                     ? (databaseBacked
+                                            ? QStringLiteral("Equipment %1 · Station %2 · Location %3").arg(it.equipId, it.stationName, e->station)
+                                            : "Equipment " + e->name + " · Station " + e->station)
+                                     : QStringLiteral("Equipment not assigned");
         table->setCellWidget(r, 1, twoLines(shownTitle, location, true));
         const QString scheduledDate = it.plannedStart.isValid()
                                           ? englishLocale().toString(it.plannedStart.date(), "MMM d, yyyy")
                                           : QStringLiteral("Date not set");
         const QString scheduledTime = !it.plannedStart.isValid() ? QStringLiteral("—")
-                                         : databaseBacked ? it.plannedStart.toString("HH:mm")
-                                                          : it.plannedStart.toString("HH:mm") + " – " + it.plannedEnd.toString("HH:mm");
+                                         : it.plannedStart.toString("HH:mm") + " – "
+                                               + (it.plannedEnd.isValid() ? it.plannedEnd.toString("HH:mm") : QStringLiteral("—"));
         table->setCellWidget(r, 2, twoLines(scheduledDate, scheduledTime, false));
         table->setCellWidget(r, 3, center(badge(it.priority, prioColor(it.priority))));
         auto *tc = new QWidget; auto *tl = new QHBoxLayout(tc); tl->setContentsMargins(6, 0, 6, 0);
@@ -1190,21 +1279,35 @@ void MainWindow::showDetail()
     dName->setText(it.title.trimmed().isEmpty()
                        ? QStringLiteral("Intervention title: not recorded")
                        : QStringLiteral("Intervention title: %1").arg(it.title));
-    const QString plannedText = it.plannedStart.isValid()
-                                    ? englishLocale().toString(it.plannedStart, "dddd, MMMM d, yyyy HH:mm")
-                                    : QStringLiteral("Not scheduled");
     if (databaseBacked) {
-        dWhen->setText(QStringLiteral("📅 Planned: %1\n✅ Completed: %2")
-                           .arg(plannedText, it.realEnd.isValid()
-                                                ? englishLocale().toString(it.realEnd, "dddd, MMMM d, yyyy HH:mm")
-                                                : QStringLiteral("—")));
-        dInfo->setText(QStringLiteral("Equipment and station are not linked in the approved Oracle schema.\n"
-                                      "📝 %1\n👤 Assigned technician: %2")
-                           .arg(it.desc.isEmpty() ? QStringLiteral("No description") : it.desc,
+        const auto compactRange = [](const QDateTime &start, const QDateTime &end) {
+            if (!start.isValid()) return QStringLiteral("—");
+            const QString startDate = englishLocale().toString(start.date(), "MMM d, yyyy");
+            const QString startTime = start.toString("HH:mm");
+            if (!end.isValid()) return startDate + " " + startTime;
+            if (start.date() == end.date())
+                return QString("%1 · %2–%3").arg(startDate, startTime, end.toString("HH:mm"));
+            const QString endDate = englishLocale().toString(end.date(), "MMM d, yyyy");
+            return QString("%1 %2 → %3 %4").arg(startDate, startTime, endDate, end.toString("HH:mm"));
+        };
+        dWhen->setText(QStringLiteral("📅 Planned: %1\n🔧 Actual: %2")
+                           .arg(compactRange(it.plannedStart, it.plannedEnd),
+                                compactRange(it.realStart, it.realEnd)));
+        const QString equipmentName = e
+                                          ? QStringLiteral("%1 (%2)").arg(e->name, it.equipId)
+                                          : QStringLiteral("Not assigned");
+        const QString equipmentLocation = e && !e->station.trimmed().isEmpty()
+                                              ? e->station : QStringLiteral("Not specified");
+        dInfo->setText(QStringLiteral("🛠 Equipment: %1\n📍 Station: %2\n↗ Location: %3\n📝 %4\n👤 Assigned technician: %5")
+                           .arg(equipmentName,
+                                it.stationName.isEmpty() ? QStringLiteral("Not specified") : it.stationName,
+                                equipmentLocation,
+                                it.desc.isEmpty() ? QStringLiteral("No description") : it.desc,
                                 it.tech.isEmpty() ? QStringLiteral("Not assigned") : it.tech));
     } else {
-        dWhen->setText(QString("📅 %1\n%2 – %3").arg(englishLocale().toString(it.plannedStart.date(), "dddd, MMMM d, yyyy"),
-                       it.plannedStart.toString("HH:mm"), it.plannedEnd.toString("HH:mm")));
+        const QString day = englishLocale().toString(it.plannedStart.date(), "MMM d, yyyy");
+        dWhen->setText(QString("📅 %1 · %2–%3").arg(day, it.plannedStart.toString("HH:mm"),
+                                                    it.plannedEnd.toString("HH:mm")));
         dInfo->setText(QString("📍 Station %1   🛠 %2 — %3\n📝 %4\n👤 %5   •   Equipment condition score: %6")
                        .arg(e->station, e->name, e->model, it.desc, it.tech,
                             e->health < 0 ? QStringLiteral("not stored")
@@ -1219,7 +1322,7 @@ void MainWindow::showDetail()
 // =====================================================================
 void MainWindow::onAdd()
 {
-    InterventionDialog d(eq, techs, nullptr, databaseBacked, this);
+    InterventionDialog d(eq, stations, techs, nullptr, databaseBacked, this);
     if (d.exec() != QDialog::Accepted) return;
     // Keep Add available even before the schema is installed so the form can
     // be opened. Block the database write only after the user submits it.
@@ -1242,7 +1345,7 @@ void MainWindow::onEdit()
 {
     if (!allowMaintenanceWrite()) return;
     int k = idxOf(selId); if (k < 0) { showMessage(this, QMessageBox::Information, "Edit intervention", "Select an intervention first."); return; }
-    InterventionDialog d(eq, techs, &data[k], databaseBacked, this);
+    InterventionDialog d(eq, stations, techs, &data[k], databaseBacked, this);
     if (d.exec() != QDialog::Accepted) return;
     Intervention r = d.result();
     r.id = data[k].id;
@@ -1288,7 +1391,8 @@ void MainWindow::onComplete()
         notes->setFocus(); return;
     }
     QDateTime now = QDateTime::currentDateTime();
-    if (!databaseBacked && !it.realStart.isValid()) it.realStart = qMin(it.plannedStart, now.addSecs(-3600));
+    if (!it.realStart.isValid())
+        it.realStart = databaseBacked ? now : qMin(it.plannedStart, now.addSecs(-3600));
     it.realEnd = now; it.status = "Completed";
     QString error;
     if (databaseBacked && !maintenanceModel.update(it, &error)) {
@@ -1304,9 +1408,14 @@ bool MainWindow::allowMaintenanceWrite()
 {
     if (!databaseSetupRequired)
         return true;
+    QString message =
+        "The MAINTENANCE, REALISER, PERSONNEL, EQUIPEMENT, or STATION schema could not be read. "
+        "For an existing database, run database/upgrade_maintenance_links.sql and "
+        "database/upgrade_maintenance_prediction.sql.";
+    if (!databaseSetupError.trimmed().isEmpty())
+        message += "\n\nOracle error:\n" + databaseSetupError.trimmed();
     showMessage(this, QMessageBox::Warning, "Maintenance database not ready",
-                "The approved MAINTENANCE, REALISER, or PERSONNEL tables could not be read. Check the Oracle error shown at startup. "
-                "Do not create a separate MAINTENANCE_INTERVENTION table.");
+                message);
     return false;
 }
 
@@ -1338,7 +1447,7 @@ void MainWindow::saveSelectedDetails()
         saveDetailsButton->setEnabled(false);
         saveDetailsButton->setText(databaseBacked ? "Save work report" : "Save notes & actions");
     }
-    showMessage(this, QMessageBox::Information, "Saved", "The notes and actions were saved in Oracle.");
+    showMessage(this, QMessageBox::Information, "Saved", "The work report and intervention details were saved in Oracle.");
 }
 
 // =====================================================================
@@ -1357,10 +1466,14 @@ void MainWindow::exportList()
     QString rows;
     for (int i : filtered()) {
         const auto &it = data[i]; const Equipment *e = equip(it.equipId);
-        const QString equipmentName = databaseBacked ? QStringLiteral("Not linked in Oracle") : e->name;
-        const QString stationName = databaseBacked ? QStringLiteral("Not linked in Oracle") : e->station;
+        const QString equipmentName = e
+                                          ? (databaseBacked ? QStringLiteral("%1 (%2)").arg(e->name, it.equipId) : e->name)
+                                          : QStringLiteral("Not assigned");
+        const QString stationName = databaseBacked ? it.stationName
+                                                    : (e ? e->station : QStringLiteral("Not specified"));
         const QString date = it.plannedStart.isValid()
-                                 ? englishLocale().toString(it.plannedStart, "MMM d, yyyy HH:mm")
+                                 ? englishLocale().toString(it.plannedStart, "MMM d, yyyy HH:mm") + QStringLiteral(" – ")
+                                       + (it.plannedEnd.isValid() ? englishLocale().toString(it.plannedEnd, "HH:mm") : QStringLiteral("—"))
                                  : QStringLiteral("—");
         rows += QString("<tr><td>%1</td><td>%2<br><small>Station %3</small></td><td>%4</td><td>%5</td><td>%6</td><td>%7</td></tr>")
                     .arg(it.id, equipmentName, stationName, date, it.priority, it.tech, effStatus(it));
@@ -1376,18 +1489,26 @@ void MainWindow::exportSheet()
     int k = idxOf(selId); if (k < 0) { showMessage(this, QMessageBox::Information, "PDF report", "Select an intervention first."); return; }
     const auto &it = data[k]; const Equipment *e = equip(it.equipId);
     auto dt = [](const QDateTime &d) { return d.isValid() ? englishLocale().toString(d, "MMM d, yyyy HH:mm") : QString("—"); };
-    const QString equipmentName = databaseBacked ? QStringLiteral("Not linked in Oracle") : e->name;
-    const QString equipmentModel = databaseBacked ? QStringLiteral("Not stored") : e->model;
-    const QString stationName = databaseBacked ? QStringLiteral("Not linked in Oracle") : e->station;
+    const QString equipmentName = e
+                                      ? (databaseBacked ? QStringLiteral("%1 (%2)").arg(e->name, it.equipId) : e->name)
+                                      : QStringLiteral("Not assigned");
+    const QString equipmentModel = e && !e->model.trimmed().isEmpty() ? e->model : QStringLiteral("—");
+    const QString stationName = databaseBacked ? it.stationName
+                                                : (e && !e->station.trimmed().isEmpty() ? e->station : QStringLiteral("Not specified"));
+    const QString equipmentLocation = databaseBacked && e && !e->station.trimmed().isEmpty()
+                                          ? e->station : QStringLiteral("—");
     writePdf(this, it.id + ".pdf", QString(
         "<h1 style='color:#0b1437'>Intervention Report %1</h1><table border='1' cellspacing='0' cellpadding='7' width='100%'>"
         "<tr><td><b>Equipment</b></td><td>%2 (%3)</td></tr><tr><td><b>Station</b></td><td>%4</td></tr>"
-        "<tr><td><b>Technician</b></td><td>%5</td></tr><tr><td><b>Priority / Status</b></td><td>%6 / %7</td></tr>"
-        "<tr><td><b>Planned date</b></td><td>%8</td></tr><tr><td><b>Completed date</b></td><td>%9</td></tr>"
-        "<tr><td><b>Delay</b></td><td>%10 h</td></tr><tr><td><b>Description</b></td><td>%11</td></tr>"
-        "<tr><td><b>Work report</b></td><td>%12</td></tr></table>")
-        .arg(it.id, equipmentName, equipmentModel, stationName, it.tech, it.priority, effStatus(it), dt(it.plannedStart))
-        .arg(dt(it.realEnd), QString::number(delayHours(it)), it.desc.toHtmlEscaped(), it.report.toHtmlEscaped()));
+        "<tr><td><b>Equipment location</b></td><td>%5</td></tr><tr><td><b>Technician</b></td><td>%6</td></tr>"
+        "<tr><td><b>Priority / Status</b></td><td>%7 / %8</td></tr>"
+        "<tr><td><b>Planned start</b></td><td>%9</td></tr><tr><td><b>Planned end</b></td><td>%10</td></tr>"
+        "<tr><td><b>Actual start</b></td><td>%11</td></tr><tr><td><b>Actual end</b></td><td>%12</td></tr>"
+        "<tr><td><b>Delay</b></td><td>%13 h</td></tr><tr><td><b>Description</b></td><td>%14</td></tr>"
+        "<tr><td><b>Work report</b></td><td>%15</td></tr></table>")
+        .arg(it.id, equipmentName, equipmentModel, stationName, equipmentLocation, it.tech, it.priority, effStatus(it), dt(it.plannedStart))
+        .arg(dt(it.plannedEnd), dt(it.realStart), dt(it.realEnd), QString::number(delayHours(it)),
+             it.desc.toHtmlEscaped(), it.report.toHtmlEscaped()));
 }
 
 // I1: a reusable blank checklist guides the technician during the visit.
@@ -1462,7 +1583,9 @@ void MainWindow::showStats()
     QMap<QString, int> cnt; QMap<QString, QPair<double, int>> res;
     for (const auto &it : data) {
         cnt[effStatus(it)]++;
-        if (it.status == "Completed") { auto &p = res[it.priority]; p.first += it.realStart.secsTo(it.realEnd) / 3600.0; p.second++; }
+        if (it.status == "Completed" && it.realStart.isValid() && it.realEnd.isValid()) {
+            auto &p = res[it.priority]; p.first += it.realStart.secsTo(it.realEnd) / 3600.0; p.second++;
+        }
     }
     QVector<QPair<QString, double>> a, b;
     const QStringList statuses = {QStringLiteral("Planned"), QStringLiteral("In Progress"),
@@ -1472,38 +1595,182 @@ void MainWindow::showStats()
     for (const QString &p : priorities) b.append({p, res[p].second ? res[p].first / res[p].second : 0});
     QDialog d(this); d.setWindowTitle("Intervention statistics"); auto *l = new QHBoxLayout(&d);
     l->addWidget(new ChartWidget("Interventions by status", a, {QColor("#2f62d9"), QColor("#e08a00"), QColor("#d92d2d"), QColor("#1f9d55")}, "", &d));
-    l->addWidget(new ChartWidget(databaseBacked ? "Resolution time (not stored in Oracle)" : "Average resolution time by priority",
+    l->addWidget(new ChartWidget("Average resolution time by priority",
                                  b, {QColor("#d92d2d"), QColor("#e08a00"), QColor("#1f9d55")}, " h", &d));
     d.exec();
 }
 
 void MainWindow::showPreventive()
-{   // I2: next service date = last completed intervention + maintenance interval.
-    if (databaseBacked) {
-        showMessage(this, QMessageBox::Information, "Preventive maintenance",
-                    "The approved Oracle schema does not link maintenance interventions to equipment or store equipment service intervals.");
+{   // I2: forecast the next service date from the last real completion and the equipment cycle.
+    const int selectedIndex = idxOf(selId);
+    if (selectedIndex < 0) {
+        showMessage(this, QMessageBox::Information, "Predict next maintenance",
+                    "Select an intervention first so SkySense can identify its equipment.");
         return;
     }
-    int k = idxOf(selId); if (k < 0) return;
-    const Equipment *e = equip(data[k].equipId); QDateTime last;
-    for (const auto &it : data)
-        if (it.equipId == e->id && it.status == "Completed" && it.realEnd.isValid() && (!last.isValid() || it.realEnd > last)) last = it.realEnd;
-    if (!last.isValid()) { showMessage(this, QMessageBox::Information, "Preventive maintenance due date", "No completed maintenance history is available for " + e->name + "."); return; }
-    if (e->intervalDays <= 0) { showMessage(this, QMessageBox::Information, "Preventive maintenance due date", "No maintenance interval is stored for " + e->name + ". Add an interval to a maintenance record first."); return; }
-    QDateTime next = last.addDays(e->intervalDays); qint64 left = QDateTime::currentDateTime().daysTo(next);
-    QString txt = QString("%1 — last service: %2\nMaintenance interval: %3 days\nProposed next service: %4 (%5)\n\nWould you like to schedule this intervention?")
-                      .arg(e->name, englishLocale().toString(last.date(), "MMM d, yyyy"), QString::number(e->intervalDays),
-                           englishLocale().toString(next.date(), "MMM d, yyyy"),
-                           left >= 0 ? QString("in %1 days").arg(left) : QString("%1 days overdue").arg(-left));
-    if (!askChoice(this, "Preventive maintenance due date", txt, "Schedule")) return;
-    Intervention it; int n = 0; for (const auto &x : data) n = qMax(n, x.id.section('-', -1).toInt());
-    it.id = QString("MT-%1-%2").arg(QDate::currentDate().year()).arg(n + 1, 3, 10, QChar('0'));
-    it.equipId = e->id; it.priority = "Medium"; it.status = "Planned"; it.desc = "Proposed preventive maintenance";
-    for (const auto &t : techs) if (t.active && t.certified) { it.tech = t.name; break; }
-    if (it.tech.isEmpty()) { showMessage(this, QMessageBox::Warning, "Cannot schedule", "No active staff member is available in the current preview data to assign this intervention."); return; }
-    it.plannedStart = next > QDateTime::currentDateTime() ? next : QDateTime::currentDateTime().addDays(1);
-    it.plannedEnd = it.plannedStart.addSecs(7200);
-    data.prepend(it); selId = it.id; refresh();
+    const Equipment *equipment = equip(data[selectedIndex].equipId);
+    if (!equipment) {
+        showMessage(this, QMessageBox::Warning, "Predict next maintenance",
+                    "The equipment linked to this intervention is not available.");
+        return;
+    }
+
+    // Equipment is loaded when the Maintenance page is first created. The
+    // user may edit its interval from the Equipment page while this page is
+    // still open, so re-read the saved Oracle value for each prediction.
+    int intervalDays = equipment->intervalDays;
+    if (databaseBacked) {
+        QVector<EquipmentChoice> currentEquipment;
+        QString equipmentError;
+        if (!maintenanceModel.loadEquipmentChoices(currentEquipment, &equipmentError)) {
+            showMessage(this, QMessageBox::Critical, "Could not read maintenance interval",
+                        "SkySense could not reload equipment settings from Oracle.\n\n" + equipmentError);
+            return;
+        }
+
+        bool equipmentFound = false;
+        for (const EquipmentChoice &choice : currentEquipment) {
+            if (choice.id.compare(equipment->id, Qt::CaseInsensitive) == 0) {
+                intervalDays = choice.maintenanceIntervalDays;
+                equipmentFound = true;
+                break;
+            }
+        }
+        if (!equipmentFound) {
+            showMessage(this, QMessageBox::Warning, "Equipment not found",
+                        "The linked equipment is no longer available in Oracle. Reload the application data and try again.");
+            return;
+        }
+    }
+
+    const Intervention *lastService = nullptr;
+    for (const Intervention &candidate : data) {
+        if (candidate.equipId == equipment->id
+            && candidate.status.compare(QStringLiteral("Completed"), Qt::CaseInsensitive) == 0
+            && candidate.realEnd.isValid()
+            && (!lastService || candidate.realEnd > lastService->realEnd)) {
+            lastService = &candidate;
+        }
+    }
+    if (!lastService) {
+        showMessage(this, QMessageBox::Information, "Predict next maintenance",
+                    QStringLiteral("No completed maintenance history is available for %1 yet.").arg(equipment->name));
+        return;
+    }
+    if (intervalDays <= 0) {
+        showMessage(this, QMessageBox::Information, "Predict next maintenance",
+                    QStringLiteral("Set a preventive interval for %1 in Equipment → Edit Equipment first.")
+                        .arg(equipment->name));
+        return;
+    }
+
+    const QString forecastTitle = QStringLiteral("Preventive maintenance forecast - %1").arg(equipment->name);
+    for (const Intervention &existing : data) {
+        if (existing.equipId == equipment->id
+            && existing.status.compare(QStringLiteral("Completed"), Qt::CaseInsensitive) != 0
+            && existing.title.startsWith(QStringLiteral("Preventive maintenance forecast -"), Qt::CaseInsensitive)) {
+            showMessage(this, QMessageBox::Information, "Already scheduled",
+                        QStringLiteral("A preventive forecast is already open for this equipment: %1.")
+                            .arg(existing.id));
+            return;
+        }
+    }
+
+    if (databaseBacked && lastService->stationId.trimmed().isEmpty()) {
+        showMessage(this, QMessageBox::Warning, "Station required",
+                    "The latest completed intervention has no station linked. Edit it and choose its station before scheduling a forecast.");
+        return;
+    }
+
+    const QDateTime predictedDate = lastService->realEnd.addDays(intervalDays);
+    const QDateTime now = QDateTime::currentDateTime();
+    const qint64 daysRemaining = now.date().daysTo(predictedDate.date());
+    const QString timing = daysRemaining < 0
+        ? QStringLiteral("%1 days overdue").arg(-daysRemaining)
+        : daysRemaining == 0 ? QStringLiteral("due today")
+                             : QStringLiteral("in %1 days").arg(daysRemaining);
+    const QString prompt = QStringLiteral(
+        "%1\nLast completed: %2\nService cycle: every %3 days\nPredicted next date: %4 (%5)\n\nSchedule a planned intervention?")
+        .arg(equipment->name,
+             englishLocale().toString(lastService->realEnd.date(), "MMM d, yyyy"),
+             QString::number(intervalDays),
+             englishLocale().toString(predictedDate.date(), "MMM d, yyyy"),
+             timing);
+    if (!askChoice(this, "Predict next maintenance", prompt, "Schedule"))
+        return;
+    if (databaseBacked && !allowMaintenanceWrite())
+        return;
+
+    Intervention planned;
+    planned.equipId = equipment->id;
+    planned.title = forecastTitle;
+    planned.priority = daysRemaining < 0 ? QStringLiteral("High")
+                                         : daysRemaining <= 30 ? QStringLiteral("Medium")
+                                                               : QStringLiteral("Low");
+    planned.status = QStringLiteral("Planned");
+    planned.desc = QStringLiteral("Preventive date forecast from the last completed service and the configured %1-day interval.")
+                       .arg(intervalDays);
+    planned.stationId = lastService->stationId;
+    planned.stationName = lastService->stationName;
+    if (planned.stationName.trimmed().isEmpty()) {
+        for (const StationChoice &station : stations) {
+            if (station.id == planned.stationId) {
+                planned.stationName = station.name;
+                break;
+            }
+        }
+    }
+
+    for (int assignedId : lastService->technicianIds) {
+        for (const Technician &technician : techs) {
+            if (technician.active && technician.id == assignedId) {
+                planned.technicianIds.append(technician.id);
+                if (planned.technicianId == 0) {
+                    planned.technicianId = technician.id;
+                    planned.tech = technician.name;
+                }
+            }
+        }
+    }
+    if (planned.technicianIds.isEmpty()) {
+        for (const Technician &technician : techs) {
+            if (technician.active && (!databaseBacked || technician.id > 0)) {
+                planned.tech = technician.name;
+                planned.technicianId = technician.id;
+                if (technician.id > 0)
+                    planned.technicianIds.append(technician.id);
+                break;
+            }
+        }
+    }
+    if (planned.tech.isEmpty()) {
+        showMessage(this, QMessageBox::Warning, "Cannot schedule forecast",
+                    "No active technician is available to assign this intervention.");
+        return;
+    }
+
+    planned.plannedStart = predictedDate > now ? predictedDate : now.addDays(1);
+    planned.plannedEnd = planned.plannedStart.addSecs(7200);
+    if (databaseBacked) {
+        QString error;
+        if (!maintenanceModel.insert(planned, &error)) {
+            showMessage(this, QMessageBox::Critical, "Could not save forecast", error);
+            return;
+        }
+    } else {
+        int nextNumber = 0;
+        for (const Intervention &item : data)
+            nextNumber = qMax(nextNumber, item.id.section('-', -1).toInt());
+        planned.id = QStringLiteral("MT-%1-%2").arg(QDate::currentDate().year())
+                         .arg(nextNumber + 1, 3, 10, QLatin1Char('0'));
+    }
+
+    data.prepend(planned);
+    selId = planned.id;
+    refresh();
+    showMessage(this, QMessageBox::Information, "Preventive intervention scheduled",
+                databaseBacked ? QStringLiteral("The forecast intervention was saved in Oracle.")
+                               : QStringLiteral("The forecast intervention was added to the local preview."));
 }
 
 

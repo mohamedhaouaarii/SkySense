@@ -1,0 +1,17 @@
+# Qt Creator and qmake generated output
+/.qtcreator/
+**/.qtcreator/
+/build/
+**/build/
+*.pro.user
+*.pro.user.*
+*.o
+*.obj
+*.exe
+*.dll
+*.log
+moc_*.cpp
+ui_*.h
+qrc_*.cpp
+.env
+.env.*
