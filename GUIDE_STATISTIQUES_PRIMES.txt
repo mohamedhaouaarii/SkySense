@@ -1,0 +1,6 @@
+Staff > profil employe > Statistics > Open statistics.
+Le graphique central Days breakdown est remplace par Bonus reduction ranking.
+Selectionner Payroll month, puis Refresh pour relire Oracle.
+Classement croissant du taux de reduction de prime (0 a 100 %), puis des jours d'absence, puis du nom. Defiler verticalement pour tous les employes.
+10 % de la prime maximale par jour d'absence; prime maximale = 20 % du salaire. Les dates en double et les conges approuves sont exclus comme dans Bonuses. Le mois courant est provisoire, seuls les jours ecoules sont comptes. Les montants sont des estimations selon les salaires de base actuellement enregistres, pas des primes historiques validees. Les salaires manquants sont signales et exclus du total monetaire.
+Aucune nouvelle table requise pour ce graphique. Les scripts de migration Oracle existants restent necessaires pour les autres fonctions de paie et validation.

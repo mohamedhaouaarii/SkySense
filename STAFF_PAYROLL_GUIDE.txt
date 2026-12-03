@@ -1,0 +1,86 @@
+SKYSENSE - STAFF LEAVE, PAYROLL AND CONFIRMATION EMAILS
+Updated: 3 December 2026
+
+Project: skysense_staff_conges (based on the supplied skysense_staff (2).zip).
+Open SkySense.pro in Qt Creator. Qt 6.7.3 / MinGW 64-bit.
+Oracle uses the existing QODBC connection and Singleton. No new login is created.
+
+1. SALARY AND STATISTICS
+Staff > select a member > Statistics > Open statistics.
+Select a row, then Set salary / allowance.
+Enter the monthly base salary in TND and the annual leave allowance in days.
+Existing salaries and allowances are blank until entered; blank is not zero.
+Staff IDs are allocated by Oracle as STF-001, STF-002, etc., continuing the
+existing sequence. A legacy numeric ID such as 126 displays as STF-126;
+its stored key and relationships are preserved. Other historical IDs stay intact.
+The same display format appears in the Staff list, statistics and payslip.
+
+Change the payroll month to see each member's leave, other absences, unpaid days,
+deduction percentage, deduction amount and salary after deduction.
+The three charts show the selected year: leave taken versus accrued, the split
+between leave and other absences, and the top five employees by leave taken.
+
+2. CALCULATION
+Default: base salary x unpaid calendar days / number of days in that month.
+Example: 3 days in April on a 3,000 TND salary = 10% = 300 TND; remaining 2,700 TND.
+The alternative Fixed percentage rule can be set to 2.5% per day to reproduce
+the reference example: 3 days = 7.5% = 225 TND; remaining 2,775 TND.
+Only elapsed days count, up to today's date, and not before the hire date.
+Calendar days include weekends. A date is counted once even if periods overlap.
+If overlapping records disagree, an unpaid record makes that date deductible;
+the Absence category takes precedence over Leave in the days breakdown.
+Paid periods do not reduce salary. Deductions never exceed the base salary.
+The base salary is never decremented in Oracle by refreshing or exporting.
+Current configured salary and calculation rules are used for all selected months;
+this version does not freeze historical payroll or calculate other taxes.
+Accrued leave = annual allowance / 12, prorated for elapsed employment days.
+Missing allowances do not contribute to the accrued total and are clearly counted.
+
+3. RECORDING LEAVE
+See LEAVE_WORKFLOW_GUIDE.md: requests are Pending until the administrator
+approves or refuses them. Only approved requests affect payroll/availability.
+Paid/unpaid classification is selected when approving. Historic absence records
+are retained and can still be classified in Statistics.
+
+4. PAYSLIP PDF
+Export PDF opens Payslip preview. Choose the employee and payroll month.
+Print sends the same layout to a printer. Download PDF saves the document.
+A salary must be configured first. Missing salary is never printed as zero.
+The PDF uses the same calculations as Statistics and includes days, percentage,
+deduction amount, remaining salary and the calculation rule.
+
+5. LEAVE REQUESTS AND DECISION EMAILS
+The envelope button opens Leave requests & Emails. The profile menu also
+contains My leave / Leave requests. Both approval and refusal emails are sent
+after an administrator decision. Configure the real SMTP sender using Email
+settings. The app password is held in memory for the current session only.
+Pending/Failed messages can be sent using Send / retry email.
+See LEAVE_WORKFLOW_GUIDE.md for the complete workflow and delivery states.
+
+6. ORACLE MIGRATION
+For the new leave workflow also run database/apply_staff_leave_requests.sql
+as documented in LEAVE_WORKFLOW_GUIDE.md. It is already applied locally.
+Already applied to the local XEPDB1 / SKYSENSE_MERIEM_STAFF schema on 26 November.
+For another installation, from the project directory run:
+  sqlplus / as sysdba @database/apply_staff_payroll.sql
+The migration is additive and repeatable. It adds SALAIRE / ANNUAL_LEAVE_DAYS to
+PERSONNEL, STAFF_LEAVE_HISTORY, STAFF_PAYROLL_SETTINGS and a history trigger.
+It grants access to the existing SKYSENSE application account.
+Do not rerun database/install_integration.sql on a populated database.
+Existing accounts, passwords, personnel and department records are preserved.
+
+7. SOURCE AND TESTS
+staff/staffpayroll.cpp       Oracle model and shared calculation
+staff/staffpayrollui.cpp     Statistics, payslip rendering and email settings UI
+staff/staffmail.cpp          SMTP with certificate-verified TLS and persistent delivery state
+staff/planningpersonnel.cpp Availability checks
+staff/staffui.cpp            Integration into existing Staff actions
+database/10_staff_payroll.sql Repeatable migration
+tests/payroll.pro            Calculation, Oracle, SMTP and visual tests
+tests/integration.cpp        Existing Staff CRUD, account and navigation regression tests
+
+Build tests in a separate directory with qmake tests/payroll.pro, then mingw32-make.
+Optional test environment variables: SKYSENSE_TEST_DB_PASSWORD,
+SKYSENSE_TEST_ADMIN_PASSWORD, SKYSENSE_TEST_ARTIFACTS (screenshots/PDF output).
+The SMTP tests use a local simulated server and do not send external email.
+Oracle test fixtures are rolled back; live salaries are not populated by tests.

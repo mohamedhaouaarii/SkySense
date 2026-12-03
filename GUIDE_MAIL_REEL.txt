@@ -1,0 +1,11 @@
+SKYSENSE MAIL — interface Gmail
+Staff : Mail / Leave requests > Compose > dates + message > Send.
+Admin : Inbox > sélectionner la demande > Approve Leave ou Reject Leave > confirmer.
+Staff : Inbox pour la décision interne, Sent pour la demande initiale.
+La décision Oracle et le mail interne fonctionnent sans SMTP. Le mail externe exige un compte d'envoi configuré.
+Configuration externe facultative : dans Qt Creator, Projects > Run > Run Environment, ajouter :
+SKYSENSE_SMTP_EMAIL = adresse Gmail d'envoi
+SKYSENSE_SMTP_PASSWORD = mot de passe d'application Google (pas le mot de passe habituel)
+Ne jamais committer ces secrets ni les partager. Redémarrer l'application après configuration.
+En production, utiliser un service de messagerie côté serveur plutôt que des identifiants partagés avec les postes clients.
+L'écran Email settings a été supprimé. Si SMTP absent, décision enregistrée et envoi externe en attente; ne pas confondre avec réception réelle.

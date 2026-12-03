@@ -1,0 +1,48 @@
+SkySense leave workflow - validation on 3 December 2026
+
+Source: supplied skysense_staff (2).zip
+Build: Qt 6.7.3, MinGW 11.2, 64-bit Windows, release configuration.
+Database: real Oracle XE 21c, QODBC, existing integrated schema.
+
+RESULTS
+- Application release build: PASS. Qt ODBC and TLS runtime plugins deployed.
+- LeaveTests: 9 passed, 0 failed, 0 skipped (including setup/cleanup).
+- Integration: 8 passed, 0 failed, 0 skipped (including setup/cleanup).
+- PayrollTests: 14 passed, 0 failed, 0 skipped (including setup/cleanup).
+- Final UI/theme recheck: 3 passed, 0 failed, 0 skipped.
+- Final profile-menu navigation/logout recheck: 3 passed, 0 failed, 0 skipped.
+
+LEAVE COVERAGE
+- Active employee signs in, submits only their own requests and sees only their own history.
+- Administrator can submit on behalf of another staff member and review all requests.
+- Invalid/reversed/past dates, empty reason, overlapping requests are rejected.
+- Employee cannot approve/refuse, send decision emails or configure the SMTP sender.
+- Inactive accounts cannot sign in or submit; signed-out requests are rejected.
+- Pending and refused requests have no availability or payroll effect.
+- Approved leave affects availability; paid/unpaid classification affects payroll correctly.
+- Refusal requires a reason; the reason and dates appear in the notification.
+- A repeated decision or duplicate email submission is prevented.
+- SMTP acceptance, authentication failure/retry and uncertain delivery/review verified.
+- Full UI path from employee request to administrator approval and SMTP submission verified.
+- Request form, administrator queue, employee view and email settings rendered in both themes.
+
+REGRESSION COVERAGE
+- Staff CRUD checked through an independent Oracle observer connection.
+- Unique CIN rejection, automatic Staff IDs, manager account creation and restrictions.
+- Existing module reads/writes and service/maintenance assignment checks.
+- Main-window navigation, profile-menu leave entry and sign-out.
+- Payroll rules, dates/overlaps, PDF rendering, message encoding and mandatory TLS.
+
+DATABASE SAFETY
+Additive migration 13 was applied twice to verify repeatability.
+Staff/account counts remained 19 / 2. No administrator password was reset.
+Temporary leave test data was rolled back; the new requests table contains no test requests.
+Oracle sequences advance during tests and are not reset, so gaps are expected.
+The original supplied ZIP was not modified.
+
+LIMITS
+All SMTP acceptance/failure tests used a loopback test server; no external email was sent.
+The real sender mailbox must be configured in Email settings before external delivery.
+Sent means SMTP acceptance, not confirmation of arrival in an employee's inbox.
+Production code requires TLS; plaintext loopback mode is compiled only for test targets.
+Existing QPainter warnings appeared in main-window regression tests without failing them.

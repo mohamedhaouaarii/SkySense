@@ -104,15 +104,14 @@ bool Personnel::executer(QSqlQuery &query, bool verifierExistence)
     return true;
 }
 
-// Oracle supplies the sequence number; STAFF_KEY is the visible ID (STF-YYYY-NNN).
+// Oracle supplies the sequence number and formats STAFF_KEY as STF-NNN.
 // Never derive the next number from the currently displayed staff table:
 // the same database sequence remains safe across concurrent application instances.
 bool Personnel::genererIdentifiant()
 {
     QSqlQuery query;
     if (!query.prepare(
-            "SELECT 'STF-' || TO_CHAR(SYSDATE, 'YYYY') || '-' || "
-            "LPAD(TO_CHAR(PERSONNEL_SEQ.NEXTVAL), 3, '0') FROM DUAL")) {
+            "SELECT STAFF_NEXT_KEY() FROM DUAL")) {
         erreur = "Could not prepare staff ID generation: " + query.lastError().text();
         return false;
     }
@@ -121,7 +120,7 @@ bool Personnel::genererIdentifiant()
     // was introduced. Skip these values rather than rewriting historical rows.
     for (int attempt = 0; attempt < 10000; ++attempt) {
         if (!query.exec() || !query.next()) {
-            erreur = "Could not generate the staff ID. Check PERSONNEL_SEQ: "
+            erreur = "Could not generate the staff ID. Apply database/12_staff_identifiers.sql and check PERSONNEL_SEQ: "
                      + query.lastError().text();
             return false;
         }

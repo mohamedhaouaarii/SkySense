@@ -1,0 +1,8 @@
+SkySense - Automatic monthly salary and bonus
+Run SQL*Plus as SYSDBA from the extracted project folder:
+@database/apply_staff_bonus.sql
+This additive migration preserves existing records. Legacy records have blank new salary columns.
+Open SkySense.pro, run qmake, rebuild and sign in as Administrator.
+Staff > Bonuses: select employee and completed month, Set salary if missing.
+Record absence day if not yet recorded. Confirm data and validate.
+Salary deduction: payroll settings (Calendar: salary / calendar days in month; Fixed: configured daily percentage) times unique absence days, capped at base salary. Approved leave excluded. This module treats recorded Absence days as deductible even if legacy IS_PAID=1; review your actual payroll policy before use. Maximum bonus 20% of base salary, reduced 10% per absence day. Total payable = adjusted salary + final bonus. Original salary is not overwritten. One saved result per month and employee. Not an official payslip.

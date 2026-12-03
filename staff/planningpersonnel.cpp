@@ -114,6 +114,17 @@ bool analyser(const QString &id, QDate debut, QDate fin, Bilan &resultat, QStrin
     resultat.absenceDu = choix->absenceDu;
     resultat.absenceAu = choix->absenceAu;
     resultat.motifs = motifs(*choix,debut,fin);
+    QSqlQuery history;
+    history.prepare("SELECT DATE_DEBUT,DATE_FIN FROM STAFF_LEAVE_HISTORY WHERE STAFF_KEY=? AND DATE_DEBUT<=? AND DATE_FIN>=? "
+                    "UNION ALL SELECT DATE_DEBUT,DATE_FIN FROM STAFF_LEAVE_REQUEST WHERE STAFF_KEY=? AND DATE_DEBUT<=? AND DATE_FIN>=? AND STATUS='Approved'");
+    history.addBindValue(id);history.addBindValue(fin);history.addBindValue(debut);
+    history.addBindValue(id);history.addBindValue(fin);history.addBindValue(debut);
+    if (!history.exec()) { erreur="Leave history unavailable. Apply the staff payroll migration.\n"+history.lastError().text();return false; }
+    while(history.next()) {
+        const auto from=history.value(0).toDate(),to=history.value(1).toDate();
+        if(from!=choix->absenceDu || to!=choix->absenceAu)
+            resultat.motifs.append("Recorded leave / absence: "+from.toString("dd MMM yyyy")+" - "+to.toString("dd MMM yyyy"));
+    }
     resultat.affectations = planning.value(cle(choix->id));
     resultat.affectations += planning.value(cle(choix->nomComplet));
     resultat.affectations += planning.value(cle(choix->nomInverse));

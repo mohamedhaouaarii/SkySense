@@ -56,6 +56,22 @@ bool executeChange(QSqlQuery &q,QString &error)
 
 QStringList managerRoles() { return {"Station","Equipment","Maintenance","Staff","Services"}; }
 
+bool membersWithoutLogin(QList<LoginCandidate> &members,QString &error)
+{
+    members.clear();
+    if (!adminOnly(error)) return false;
+    QSqlQuery q;
+    if (!q.exec("SELECT p.ID_PERSONNEL,p.PRENOM,p.NOM,p.EMAIL,p.STATUT FROM STAFF_PERSONNEL p "
+                "WHERE NOT EXISTS (SELECT 1 FROM STAFF_ACCOUNT a WHERE a.ID_PERSONNEL=p.ID_PERSONNEL) "
+                "ORDER BY p.PRENOM,p.NOM,p.ID_PERSONNEL")) {
+        error="Could not load staff members from Oracle.";return false;
+    }
+    while(q.next()) members.append({q.value(0).toString(),
+        (q.value(1).toString()+" "+q.value(2).toString()).trimmed(),q.value(3).toString(),q.value(4).toString()=="Active"});
+    if(q.lastError().isValid()){members.clear();error="Could not read staff members from Oracle.";return false;}
+    return true;
+}
+
 bool authenticate(const QString &email,const QString &password,Identity &identity,QString &error)
 {
     identity={};

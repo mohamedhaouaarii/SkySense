@@ -1,5 +1,11 @@
 # SkySense — projet complet intégré
 
+**Mise à jour du 3 décembre 2026 :** le circuit de congé est maintenant
+**demande → validation ou refus par l’administrateur → email correspondant**.
+Consulter [le guide du circuit de congé](LEAVE_WORKFLOW_GUIDE.md) pour les écrans,
+la configuration SMTP et la migration additive. Les résultats de validation sont
+dans [LEAVE_TEST_RESULTS.txt](LEAVE_TEST_RESULTS.txt).
+
 Ouvrir **SkySense.pro** dans Qt Creator, sélectionner **Desktop Qt 6.7.3 MinGW 64-bit** et cliquer sur **Exécuter**. Sur le poste de Donia, le projet et son schéma Oracle sont déjà installés.
 
 La connexion utilise la source ODBC **SKYSENSE** et le mot de passe Oracle habituel. Se connecter ensuite avec le compte applicatif Staff existant. Sous **Staff**, sélectionner une fiche puis **Access** pour administrer les comptes. Le menu du profil contient aussi **Manage manager accounts**.
@@ -66,25 +72,53 @@ Oracle connection could bypass Qt authorization. For production, move privileged
 account mutation into a database package or service with exclusive grants and
 never distribute a privileged Oracle password to clients.
 
+## Leave, payroll and confirmation emails (26 November 2026)
+
+Staff now provides leave confirmation emails, monthly absence deductions, three
+leave charts, and a payslip preview with Print / Download PDF. All new screens
+are in English and support both themes. The original 19 November project is the
+base for this update. See [STAFF_PAYROLL_GUIDE.txt](STAFF_PAYROLL_GUIDE.txt) for
+the calculation rules, salary entry, SMTP configuration and test commands.
+
+Existing installations need the additive migration
+`database/apply_staff_payroll.sql`; it has already been applied on this computer.
+Do not rerun the full installation script. Salary values and SMTP credentials
+must be supplied by the operator. No sample salary is written into live staff records.
+
 ## Staff form input rules (November 2026)
 
 In the Oracle Staff Add/Edit form, the generated Staff ID is hidden from the form (Oracle still assigns it on save); the CIN label reads `CIN`. First and last name inputs accept Unicode letters, spaces, apostrophes and hyphens; phone input accepts digits only. For new staff records, entering first and last names proposes `firstname.lastname@skysense.com`, while a manually entered email is respected; newly entered/changed emails must follow that pattern. Function is a fixed dropdown, including existing positions and catalog entries. Previously stored field values can be retained unchanged when editing legacy records. No database migration is necessary for these UI-only changes.
 
+## Create a manager login
+
+In Staff > Access, the account action is at the top right of the panel. On the
+administrator's profile, **Create login** opens a staff selector and the existing
+manager account form. Only staff without a login are listed. Choose a member,
+enter their department role and password, then select **Create login**. Existing
+manager accounts show **Save changes**; an empty password keeps the current one.
+The administrator account is preserved. This UI update requires no SQL migration.
+
 ## Automatic Staff IDs (Oracle, non-destructive)
 
 When adding a staff member, the Staff ID is hidden in the editor and allocated
-from Oracle `PERSONNEL_SEQ` in the form `STF-YYYY-NNN` (e.g. `STF-2026-013`),
-using **Oracle's current year** and zero-padding the sequence value to at
-least three digits. Once the number reaches 1000, it continues as four digits
-so IDs remain unique; the sequence is not reset each year. The existing
+from Oracle `PERSONNEL_SEQ` through `STAFF_NEXT_KEY()`, in the form `STF-NNN`
+(e.g. `STF-001`, `STF-163`), zero-padding the sequence value to at least three
+digits. Once the number reaches 1000, it continues as `STF-1000` without
+truncation. The sequence is never reset. The existing
 `STAFF_PERSONNEL` view maps `ID_PERSONNEL` to `PERSONNEL.STAFF_KEY`, so the
 formatted ID is saved in the database, not generated only for the UI.
 
 The internal numeric `PERSONNEL.ID_PERSONNEL` identity key remains unchanged
 for relational foreign keys. Existing Staff IDs, accounts and assignments are
-not rewritten. No database migration, sequence reset or installation script
-is required on the integrated schema. The app skips historical IDs that happen
-to collide with a newly generated formatted ID.
+not rewritten. Apply the non-destructive `database/12_staff_identifiers.sql`
+migration before using this version (also included in `apply_staff_payroll.sql`).
+It updates the automatic-insert trigger and creates two formatting/generation
+functions; it does not update staff rows or restart the sequence.
+The app skips historical IDs that happen to collide with a generated key.
+Legacy numeric IDs display with the prefix (`126` becomes `STF-126`) in Staff,
+payroll and PDF, while queries still use their original keys. Historical
+alphanumeric IDs such as `STF-2025-012` and `MER-002` keep their original format.
+Deleted or rolled-back test inserts can leave gaps: this is normal for sequences.
 
 Read-only database check (run in SQL Developer):
 
@@ -98,3 +132,6 @@ ORDER BY ID_PERSONNEL DESC FETCH FIRST 20 ROWS ONLY;
 ## Staff header background Light/Dark fix
 
 In `staff/staffui.cpp`, the StaffCanvas custom-painted weather background now follows `AppTheme::dark()` instead of being permanently light. In dark mode, the header artwork is attenuated over a navy background (`#101c2e`); in light mode the original pale artwork remains. The canvas connects to the theme change signal for immediate repaint. No SQL migrations or Staff-alert changes.
+
+### Export PDF des astreintes
+Le bouton Export PDF génère directement le planning de la semaine courante (lundi à dimanche), pour les comptes autorisés à accéder au module Staff. Il propose un emplacement puis ouvre le fichier PDF. Si la couverture complète est impossible, les jours sans affectation sont explicitement marqués NON COUVERT. Aucune affectation consécutive n'est créée dans la semaine. Une erreur Oracle ou une session invalide bloque l'export plutôt que d'inventer des données.

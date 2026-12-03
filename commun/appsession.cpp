@@ -1,5 +1,6 @@
 #include "appsession.h"
 #include "staffaccounts.h"
+#include "staffmail.h"
 
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -32,7 +33,7 @@ bool signIn(const QString &email,const QString &password,QString &error)
     identifyDatabaseSession(session.name);
     return true;
 }
-void clear() { session={};identifyDatabaseSession({}); }
+void clear() { StaffMail::clearSession();session={};identifyDatabaseSession({}); }
 bool active() { return session.id!=0; }
 bool isAdministrator() { return active() && session.role=="Administrator"; }
 bool canOpen(const QString &module)

@@ -1,0 +1,9 @@
+STAFF > Export PDF : planning des astreintes météo.
+Choisir une date : le planning couvre lundi à dimanche. Exporter le PDF après aperçu.
+Oracle : rôle exact Weather Forecaster, statut Active. Les indisponibilités,
+congés approuvés, absences et affectations existantes sont contrôlés via PlanningPersonnel.
+Il faut une couverture de 7 jours sans deux jours consécutifs pour la même personne.
+Si aucune rotation valide n'existe, l'export est bloqué avec explication.
+Aucune nouvelle table nécessaire. Le planning est calculé à la demande, non persisté.
+La rotation entre deux semaines exportées séparément doit être vérifiée manuellement.
+La fiche de paie n'est plus l'action du bouton Export PDF du module Staff.

@@ -2,6 +2,12 @@
 #include "appsession.h"
 #include <QSqlDatabase>
 #include "staffui.h"
+#include "staffid.h"
+#include "staffleaveui.h"
+#include "staffpayrollui.h"
+#include "staffbonus.h"
+#include "staffoncall.h"
+#include "staffmail.h"
 #include "staffdata.h"
 #include "staffdesign.h"
 #include "staffstatisticscurve.h"
@@ -179,7 +185,7 @@ class StaffCanvas final : public QWidget {
     QList<AuditEntry> deletedHistory;
     QLabel *storageStatus{};
     QStackedWidget *staffPages{};
-    QPushButton *alerteEffectif{}, *exportStaffButton{}, *topAvailabilityButton{}, *detailStats{}, *detailAudit{};
+    QPushButton *alerteEffectif{}, *exportStaffButton{}, *bonusButton{}, *detailStats{}, *detailAudit{};
     QTimer *veilleEffectif{};
     QDate premiereAlerte;
     QWidget *staffListPage{};
@@ -243,6 +249,7 @@ public:
     void sessionChanged() {
         accountPanel->reset();
         tabs[5]->setVisible(oracleMode && AppSession::isAdministrator());
+        if(bonusButton) bonusButton->setVisible(oracleMode && AppSession::isAdministrator());
         if (staffPages->currentWidget()!=staffListPage) closeStaffPage(staffPages->currentWidget());
         tab=0;updateDetails();
     }
@@ -443,11 +450,11 @@ private:
             alerteEffectif->setFixedSize(40,40);
             alerteEffectif->setIconSize({25,25});
             connect(AppTheme::instance(),&AppTheme::changed,alerteEffectif,[this]{
-                alerteEffectif->setIcon(StaffDesign::notificationBell(alerteEffectif->property("alertCount").toInt()!=0));
+                alerteEffectif->setIcon(StaffPayrollUi::mailIcon());
             });
-            alerteEffectif->setAccessibleName("Staffing alerts");
+            alerteEffectif->setAccessibleName("Leave requests and decision emails");
             alerteEffectif->hide();
-            connect(alerteEffectif,&QPushButton::clicked,this,[this]{ouvrirAlerteEffectif();});
+            connect(alerteEffectif,&QPushButton::clicked,this,[this]{StaffLeaveUi::show(dialogOwner(),selectedId);actualiserPersonnelOracle(selectedId,false);});
         }
         exportStaffButton=StaffDesign::action(staffListPage,"Export PDF","exportStaffPdf");
         connect(exportStaffButton,&QPushButton::clicked,this,[this]{exportPdf();});
@@ -468,16 +475,19 @@ private:
             "Manage your team, assign roles, and control system access.","muted"));
         topBar->addLayout(headingBlock);
         topBar->addStretch(1);
-        topAvailabilityButton=StaffDesign::action(staffListPage,"Availability","topStaffAvailability");
-        connect(topAvailabilityButton,&QPushButton::clicked,this,[this]{
-            if(oracleMode) ouvrirPlanningPersonnel(); else showTraining();
-        });
         editStaffButton=StaffDesign::action(staffListPage,"Edit","editStaff");
         connect(editStaffButton,&QPushButton::clicked,this,[this]{editMember(false);});
         deleteStaffButton=StaffDesign::action(staffListPage,"Delete","deleteStaff");
         deleteStaffButton->setProperty("danger",true);
         connect(deleteStaffButton,&QPushButton::clicked,this,[this]{deleteMember();});
-        for(auto *button : {topAvailabilityButton,addStaffButton,deleteStaffButton,editStaffButton,exportStaffButton}) {
+        bonusButton=StaffDesign::action(staffListPage,"Bonuses","staffBonuses");
+        bonusButton->setMinimumHeight(34);
+        bonusButton->setProperty("primary",true);
+        bonusButton->setToolTip("Calculate and validate monthly employee bonuses");
+        connect(bonusButton,&QPushButton::clicked,this,[this]{StaffBonus::show(dialogOwner(),selectedId);});
+        topBar->addWidget(bonusButton);
+        bonusButton->setVisible(oracleMode && AppSession::isAdministrator());
+        for(auto *button : {addStaffButton,deleteStaffButton,editStaffButton,exportStaffButton}) {
             button->setMinimumHeight(34);
             topBar->addWidget(button);
         }
@@ -610,12 +620,12 @@ private:
         connect(table,&QTableWidget::itemSelectionChanged,this,[this]{
             const auto rows=table->selectionModel()->selectedRows(1);
             if(rows.isEmpty())return;
-            selectedId=rows.first().data().toString();
+            selectedId=rows.first().data(Qt::UserRole).toString();
             const QSignalBlocker blocker(directoryCards);
             directoryCards->setCurrentRow(rows.first().row());updateDetails();
         });
-        connect(table,&QTableWidget::itemChanged,this,[this](QTableWidgetItem *item){if(item->column()!=0)return; const QString id=table->item(item->row(),1)->text();if(item->checkState()==Qt::Checked)checked.insert(id);else checked.remove(id);syncHeader();});
-        connect(table,&QTableWidget::cellClicked,this,[this](int row,int column){if(column==8){selectedId=table->item(row,1)->text();showActions();}});
+        connect(table,&QTableWidget::itemChanged,this,[this](QTableWidgetItem *item){if(item->column()!=0)return; const QString id=table->item(item->row(),1)->data(Qt::UserRole).toString();if(item->checkState()==Qt::Checked)checked.insert(id);else checked.remove(id);syncHeader();});
+        connect(table,&QTableWidget::cellClicked,this,[this](int row,int column){if(column==8){selectedId=table->item(row,1)->data(Qt::UserRole).toString();showActions();}});
         connect(header,&QHeaderView::sectionClicked,this,[this](int section){
             if(section==0){const bool set=!header->checked;for(int r=0;r<table->rowCount();++r)table->item(r,0)->setCheckState(set?Qt::Checked:Qt::Unchecked);}
             else if(section<=7){header->sortOrder=section==header->sortColumn && header->sortOrder==Qt::AscendingOrder?Qt::DescendingOrder:Qt::AscendingOrder;header->sortColumn=section;page=0;refresh();}
@@ -663,6 +673,7 @@ private:
         for(int i=0;i<titles.size();++i){
             auto *b=StaffDesign::action(profileCard,titles[i],"profileTab");
             b->setProperty("tab",true);tabs<<b;tabBar->addWidget(b);
+            if (i==4 && oracleMode) b->hide();
             if (i==5) b->setVisible(oracleMode && AppSession::isAdministrator());
             connect(b,&QPushButton::clicked,this,[this,i]{
                 if (i==5 && !(oracleMode && AppSession::isAdministrator() && AppSession::stillValid())) return;
@@ -824,7 +835,7 @@ private:
         updateMetrics();
         filtered.clear();
         const QString query=search->text().trimmed();
-        for(int i=0;i<members.size();++i){const auto &m=members[i];if(!(m.id+" "+m.name+" "+m.email+" "+m.role+" "+m.department+" "+m.cin+" "+m.status).contains(query,Qt::CaseInsensitive))continue;if(listRoles->currentIndex()>0 && m.role.compare(listRoles->currentText(),Qt::CaseInsensitive)!=0)continue;if(statusFilter->currentIndex()>0 && m.status!=statusFilter->currentText())continue;filtered<<i;}
+        for(int i=0;i<members.size();++i){const auto &m=members[i];if(!(m.id+" "+StaffId::display(m.id)+" "+m.name+" "+m.email+" "+m.role+" "+m.department+" "+m.cin+" "+m.status).contains(query,Qt::CaseInsensitive))continue;if(listRoles->currentIndex()>0 && m.role.compare(listRoles->currentText(),Qt::CaseInsensitive)!=0)continue;if(statusFilter->currentIndex()>0 && m.status!=statusFilter->currentText())continue;filtered<<i;}
         auto key=[this](const Member &m){switch(header->sortColumn){case 1:return m.id;case 2:return m.name;case 3:return m.email;case 4:return m.role;case 5:return oracleMode?m.cin:m.department;case 6:return m.status;case 7:return oracleMode?QLocale(QLocale::English).toDate(m.joined,"MMM d, yyyy").toString(Qt::ISODate):QLocale(QLocale::English).toDateTime(m.login,"MMM d, yyyy HH:mm").toString(Qt::ISODate);default:return m.id;}};
         std::stable_sort(filtered.begin(),filtered.end(),[&](int left,int right) {
             const auto &a = members[left];
@@ -832,8 +843,8 @@ private:
             int order = QString::compare(key(a),key(b),Qt::CaseInsensitive);
             if (oracleMode && header->sortColumn == 1) {
                 bool aNumerique = false, bNumerique = false;
-                const auto numeroA = a.id.toULongLong(&aNumerique);
-                const auto numeroB = b.id.toULongLong(&bNumerique);
+                const auto numeroA = StaffId::number(a.id,&aNumerique);
+                const auto numeroB = StaffId::number(b.id,&bNumerique);
                 if (aNumerique && bNumerique) order = (numeroA > numeroB) - (numeroA < numeroB);
                 else if (aNumerique != bNumerique) order = aNumerique ? 1 : -1;
             }
@@ -846,8 +857,8 @@ private:
         const QSignalBlocker cardBlock(directoryCards);directoryCards->clear();
         const int end=qMin((page+1)*8,int(filtered.size()));int selectedRow=-1;
         for(int n=page*8;n<end;++n){const auto &m=members[filtered[n]];const int row=table->rowCount();table->insertRow(row);
-            const QStringList values{"",m.id,m.name,m.email,m.role,oracleMode?m.cin:m.department,m.status,oracleMode?m.joined:m.login,""};
-            for(int c=0;c<9;++c){auto *item=new QTableWidgetItem(values[c]);item->setToolTip(values[c]);if(c==2)item->setData(Qt::UserRole,StaffDesign::initials(m.prenom,m.nom,m.name));if(c==0){item->setFlags(item->flags()|Qt::ItemIsUserCheckable);item->setCheckState(checked.contains(m.id)?Qt::Checked:Qt::Unchecked);}if(c==8)item->setToolTip("Staff actions");table->setItem(row,c,item);}
+            const QStringList values{"",StaffId::display(m.id),m.name,m.email,m.role,oracleMode?m.cin:m.department,m.status,oracleMode?m.joined:m.login,""};
+            for(int c=0;c<9;++c){auto *item=new QTableWidgetItem(values[c]);item->setToolTip(values[c]);if(c==1)item->setData(Qt::UserRole,m.id);if(c==2)item->setData(Qt::UserRole,StaffDesign::initials(m.prenom,m.nom,m.name));if(c==0){item->setFlags(item->flags()|Qt::ItemIsUserCheckable);item->setCheckState(checked.contains(m.id)?Qt::Checked:Qt::Unchecked);}if(c==8)item->setToolTip("Staff actions");table->setItem(row,c,item);}
             if(m.id==selectedId)selectedRow=row;
             auto *entry=new QListWidgetItem(m.name,directoryCards);
             entry->setData(Qt::UserRole,m.id);
@@ -855,7 +866,7 @@ private:
             entry->setData(Qt::UserRole+2,m.role);entry->setData(Qt::UserRole+3,m.status);
             entry->setToolTip(m.name+" · "+m.role);
         }
-        if(table->rowCount()){if(selectedRow<0){selectedRow=0;selectedId=table->item(0,1)->text();}table->selectRow(selectedRow);}else selectedId.clear();
+        if(table->rowCount()){if(selectedRow<0){selectedRow=0;selectedId=table->item(0,1)->data(Qt::UserRole).toString();}table->selectRow(selectedRow);}else selectedId.clear();
         directoryCards->setCurrentRow(selectedRow);
         emptyList->setGeometry(table->viewport()->rect());
         pagination->setText(filtered.isEmpty()?"0 of 0":QString("%1-%2 of %3").arg(page*8+1).arg(end).arg(filtered.size()));
@@ -865,7 +876,7 @@ private:
         auto *m=selected();
         const bool editable = m && (writable || (oracleMode && oracleLoaded));
         editStaffButton->setEnabled(editable);deleteStaffButton->setEnabled(editable);
-        if(topAvailabilityButton) topAvailabilityButton->setEnabled(editable);
+        if(bonusButton) bonusButton->setEnabled(oracleMode && oracleLoaded && AppSession::isAdministrator());
         trainingButton->setEnabled(editable);accessButton->setEnabled(editable);profileAccess->setEnabled(editable);
         for(int i=0;i<tabs.size();++i)tabs[i]->setEnabled(m || i==2 || i==3);
         if(!m){
@@ -884,7 +895,7 @@ private:
                                               :"background:#fce5eb;color:#94334f;border-radius:9px;padding:3px 8px;");
         setFittedText(email,m->email);setFittedText(phone,m->phone);
         setFittedText(joined,m->joined.isEmpty()?"Join date unavailable":"Joined "+m->joined);
-        const QStringList values{m->id,m->name,m->role,m->email,m->phone};
+        const QStringList values{StaffId::display(m->id),m->name,m->role,m->email,m->phone};
         for(int i=0;i<infoValues.size() && i<values.size();++i)setFittedText(infoValues[i],values[i].isEmpty()?QStringLiteral("—"):values[i]);
         const auto grants=permissions.value(m->id,{false,false,false,false});
         const bool recorded=permissions.contains(m->id);
@@ -939,6 +950,7 @@ private:
         setTab(tab);
     }
     void setTab(int index) {
+        if (index==4 && oracleMode) index=0;
         if (index==5 && !(oracleMode && AppSession::isAdministrator() && selected())) index=0;
         if (index!=5) accountPanel->reset();
         tab=index;for(int i=0;i<tabs.size();++i){tabs[i]->setProperty("active",i==index);tabs[i]->style()->unpolish(tabs[i]);tabs[i]->style()->polish(tabs[i]);}
@@ -969,9 +981,10 @@ private:
             tabBrowser->setHtml(html);
         }
         const bool statistiques = index == 2;
-        tabCurveView->setVisible(statistiques);
-        tabBrowser->setVisible(!statistiques);
-        if (statistiques) {
+        tabCurveView->setVisible(statistiques && !oracleMode);
+        tabBrowser->setVisible(!statistiques || oracleMode);
+        if (statistiques && oracleMode) tabBrowser->setHtml(StaffPayrollUi::summary(m?m->id:QString(),reportDay));
+        if (statistiques && !oracleMode) {
             const auto s = statistics(data);
             const QString heading = oracleMode ? "Staff by function" : "Staff by department";
             tabCurve->setCounts(QString("%1  ·  Total %2  ·  Active %3  ·  Inactive %4")
@@ -999,7 +1012,7 @@ private:
                     const QStringList reasons=result.motifs+result.affectations;
                     QString html="<h3>"+QString(reasons.isEmpty()?"Available":"Unavailable")+" on "+day.toString("dd/MM/yyyy")+"</h3>";
                     for (const QString &reason:reasons) html+="<p>"+reason.toHtmlEscaped()+"</p>";
-                    if (!result.absenceDu.isValid()) html+="<p>No leave scheduled. Use Manage availability to record a period.</p>";
+                    if (!result.absenceDu.isValid() && result.motifs.isEmpty()) html+="<p>No approved leave covers this day. Use Manage availability to request leave.</p>";
                     else if (day<result.absenceDu || day>result.absenceAu)
                         html+="<p>Saved leave: "+result.absenceDu.toString("dd/MM/yyyy")+" – "+result.absenceAu.toString("dd/MM/yyyy")+"</p>";
                     tabBrowser->setHtml(html);
@@ -1073,22 +1086,13 @@ private:
         alerteEffectif->setToolTip(nombre ? alertes.join("\n") : QString("Check staffing by date and function"));
     }
 
-    void actualiserSignalEffectif()
-    {
+    void actualiserSignalEffectif() {
         if (!alerteEffectif) return;
-        PlanningPersonnel::RapportEffectif rapport;
-        QString erreur;
-        if (PlanningPersonnel::lireEffectifs(QDate::currentDate(),minimumsEffectif(),rapport,erreur)) {
-            afficherSignalEffectif(rapport);
-        } else {
-            premiereAlerte = {};
-            alerteEffectif->setIcon(StaffDesign::notificationBell(true));
-            alerteEffectif->setAccessibleName("Staffing alerts unavailable");
-            alerteEffectif->setProperty("alertCount",-1);
-            alerteEffectif->setToolTip(erreur);
-        }
+        alerteEffectif->setIcon(StaffPayrollUi::mailIcon());
+        alerteEffectif->setProperty("alertCount",0);
+        alerteEffectif->setToolTip("Leave requests and decision emails");
+        alerteEffectif->setAccessibleName("Leave requests and decision emails");
     }
-
     void ouvrirAlerteEffectif()
     {
         QVBoxLayout *layout = nullptr;
@@ -1296,9 +1300,9 @@ private:
         };
         connect(jour,&QDateEdit::dateChanged,pagePlanning,verifierJour);
         const auto textePeriode = [=](QDate debut, QDate fin) {
-            enregistrer->setText(debut.isValid() ? "Replace saved leave" : "Save leave");
-            if (!debut.isValid()) return QString("No leave period recorded.");
-            return QString("Leave recorded from %1 to %2.")
+            enregistrer->setText("Request leave");
+            if (!debut.isValid()) return QString("Submit a leave request for administrator approval.");
+            return QString("Previously recorded leave: %1 to %2.")
                 .arg(debut.toString("dd/MM/yyyy"),fin.toString("dd/MM/yyyy"));
         };
         const auto verifierPeriode = [=] {
@@ -1310,28 +1314,20 @@ private:
                 return;
             }
             QString message = textePeriode(bilan.absenceDu,bilan.absenceAu);
-            enregistrer->setEnabled(bilan.absenceDu!=du->date() || bilan.absenceAu!=au->date());
+            enregistrer->setEnabled(true);
+            if (!bilan.motifs.isEmpty()) message += "\n" + bilan.motifs.join(" · ");
             if (!bilan.affectations.isEmpty())
                 message += "\nScheduling conflict for these dates: " + bilan.affectations.join(" · ");
             info->setText(message);
         };
         connect(du,&QDateEdit::dateChanged,pagePlanning,verifierPeriode);
         connect(au,&QDateEdit::dateChanged,pagePlanning,verifierPeriode);
-        connect(enregistrer,&QPushButton::clicked,pagePlanning,
-            [=, ancienDebut=membre.debutIndisponibilite, ancienneFin=membre.finIndisponibilite]() mutable {
-                QString erreur;
-                if (!PlanningPersonnel::enregistrerAbsence(membre.id,du->date(),au->date(),
-                                                          ancienDebut,ancienneFin,erreur)) {
-                    info->setText(erreur);
-                    return;
-                }
-
-                ancienDebut = du->date();
-                ancienneFin = au->date();
-                actualiserPersonnelOracle(membre.id,false);
-                verifierPeriode();
+        connect(enregistrer,&QPushButton::clicked,pagePlanning,[=] {
+            if(StaffLeaveUi::request(dialogOwner(),membre.id,du->date(),au->date())) {
+                info->setText("Request submitted. Waiting for administrator approval; availability is unchanged until approval.");
                 verifierJour();
-            });
+            }
+        });
         auto *escape = new QShortcut(QKeySequence(Qt::Key_Escape),pagePlanning);
         escape->setContext(Qt::WidgetWithChildrenShortcut);
         connect(escape,&QShortcut::activated,retour,&QPushButton::click);
@@ -1379,7 +1375,7 @@ private:
         nom->setValidator(new QRegularExpressionValidator(namePattern, nom));
         prenom->setValidator(new QRegularExpressionValidator(namePattern, prenom));
         mail->setObjectName("memberEmail"); mail->setMaxLength(254);
-        mail->setPlaceholderText("firstname.lastname@skysense.com");
+        mail->setPlaceholderText("name@example.com");
         mobile->setObjectName("memberPhone");
         // Meme controle pour le telephone : chiffres seulement, 8 au maximum.
         // Les anciennes valeurs restent visibles sans etre coupees en edition.
@@ -1441,16 +1437,6 @@ private:
         const QDate dateEntree = add ? QDate::currentDate()
             : QLocale(QLocale::English).toDate(original.joined, "MMM d, yyyy");
         auto *joinedDate = makeDate("memberJoined",dateEntree);
-        auto *unavailable = new QCheckBox("Record a leave period",editor);
-        unavailable->setObjectName("memberUnavailable");
-        unavailable->setChecked(original.debutIndisponibilite.isValid());
-        auto *debut = makeDate("memberUnavailableFrom", original.debutIndisponibilite.isValid()
-            ? original.debutIndisponibilite : QDate::currentDate());
-        auto *fin = makeDate("memberUnavailableTo", original.finIndisponibilite.isValid()
-            ? original.finIndisponibilite : QDate::currentDate());
-        debut->setEnabled(unavailable->isChecked()); fin->setEnabled(unavailable->isChecked());
-        connect(unavailable,&QCheckBox::toggled,debut,&QWidget::setEnabled);
-        connect(unavailable,&QCheckBox::toggled,fin,&QWidget::setEnabled);
         form->setVerticalSpacing(6);
         form->addRow("CIN",cin);
         form->addRow("Last name",nom);
@@ -1460,9 +1446,8 @@ private:
         form->addRow("Function",memberRole);
         form->addRow("Status",state);
         form->addRow("Join date",joinedDate);
-        form->addRow(unavailable);
-        form->addRow("Leave starts",debut);
-        form->addRow("Leave ends",fin);
+        auto *leaveHelp=new QLabel("After saving this profile, use Availability or Leave requests to submit a leave request for administrator approval.",editor);
+        leaveHelp->setWordWrap(true);form->addRow(leaveHelp);
 
         pageLayout->addWidget(card);
         auto *error = new QLabel(editor);
@@ -1507,18 +1492,14 @@ private:
                 error->setText("Please select a function from the list.");
                 return;
             }
-            const QRegularExpression skyEmail(QStringLiteral(
-                R"(^[a-z0-9]+(?:[.-][a-z0-9]+)*\.[a-z0-9]+(?:[.-][a-z0-9]+)*@skysense\.com$)"),
-                QRegularExpression::CaseInsensitiveOption);
             if ((add || mail->text().trimmed() != original.email)
-                && !skyEmail.match(mail->text().trimmed()).hasMatch()) {
-                error->setText("Use the format firstname.lastname@skysense.com.");
+                && !StaffMail::validAddress(mail->text().trimmed())) {
+                error->setText("Enter a valid email address for leave notifications.");
                 return;
             }
             Personnel personnel(add?QString():original.id,cin->text(),nom->text(),prenom->text(),
                 mail->text(),mobile->text(),memberRole->currentText(),state->currentText(),
-                dateValue(joinedDate),unavailable->isChecked()?dateValue(debut):QDate(),
-                unavailable->isChecked()?dateValue(fin):QDate());
+                dateValue(joinedDate),original.debutIndisponibilite,original.finIndisponibilite);
 
             bool saved = false;
             if (add)
@@ -1535,16 +1516,6 @@ private:
 
             closeStaffPage(editor);
             if (!actualiserPersonnelOracle(savedId)) return;
-            const QDate nouveauDebut = personnel.getDateDebutIndisponibilite();
-            const QDate nouvelleFin = personnel.getDateFinIndisponibilite();
-            if (nouveauDebut.isValid() && (nouveauDebut != original.debutIndisponibilite
-                                         || nouvelleFin != original.finIndisponibilite)) {
-                PlanningPersonnel::Bilan bilan;
-                QString erreurPlanning;
-                if (!PlanningPersonnel::analyser(savedId,nouveauDebut,nouvelleFin,bilan,erreurPlanning)
-                    || !bilan.affectations.isEmpty())
-                    ouvrirPlanningPersonnel();
-            }
         });
         staffPages->setCurrentWidget(editor);
         nom->setFocus();
@@ -1563,7 +1534,7 @@ private:
         message->setTextFormat(Qt::PlainText);
         message->setWordWrap(true);
         message->setText(QString("Delete %1 (%2)?")
-                             .arg(member.name, member.id));
+                             .arg(member.name, StaffId::display(member.id)));
         layout->addWidget(message);
         auto *error = new QLabel(confirmation);
         error->setObjectName("staffDeleteError");
@@ -1670,7 +1641,7 @@ private:
         if (oracleMode) { supprimerPersonnelOracle(); return; }
         if(!writable || !selected())return;
         const Member member=*selected();
-        if(QMessageBox::question(this,"Delete Staff",QString("Delete %1 (%2)?\nThis removes the member and their permissions. The activity log is kept.").arg(member.name,member.id),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+        if(QMessageBox::question(this,"Delete Staff",QString("Delete %1 (%2)?\nThis removes the member and their permissions. The activity log is kept.").arg(member.name,StaffId::display(member.id)),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
         const State before=data;
         for(int i=0;i<members.size();++i)if(members[i].id==member.id){members.removeAt(i);break;}
         permissions.remove(member.id);
@@ -1705,50 +1676,7 @@ private:
         if(choice==edit)editMember(false);else if(choice==toggle)toggleMember();else if(choice==permissionsAction)editPermissions();else if(choice==trainingAction)showTraining();else if(choice==remove)deleteMember();
     }
     QWidget *dialogOwner() { return StaffDesign::dialogOwner(this); }
-    void showStatistics() {
-        QDialog dialog(dialogOwner());
-        dialog.setFont(uiFont(14));
-        dialog.setObjectName("statisticsDialog");
-        dialog.setWindowTitle("Staff statistics");
-        dialog.resize(920,455);
-        auto *layout = new QVBoxLayout(&dialog);
-        layout->setContentsMargins(22,18,22,16);
-        layout->setSpacing(12);
-        const auto stats = statistics(data);
-        auto *summary = new QLabel(QString("Total %1  ·  Active %2  ·  Inactive %3")
-            .arg(stats.total).arg(stats.active).arg(stats.inactive),&dialog);
-        summary->setObjectName("statisticsSummary");
-        summary->setFont(uiFont(18,true));
-        layout->addWidget(summary);
-
-        auto *grouping = new QComboBox(&dialog);
-        grouping->setObjectName("statisticsGrouping");
-        grouping->setAccessibleName("Staff grouping");
-        if (!oracleMode) grouping->addItem("By department","department");
-        grouping->addItem("By function","role");
-        grouping->addItem("By status","status");
-        layout->addWidget(grouping,0,Qt::AlignLeft);
-
-        auto *curve = new StaffStatisticsCurve;
-        curve->setObjectName("statisticsCurve");
-        layout->addWidget(staffCurveView(curve,&dialog),1);
-        const auto populate = [&] {
-            const QString mode = grouping->currentData().toString();
-            if (mode=="status")
-                curve->setCounts("Staff by status",{{"Active",stats.active},{"Inactive",stats.inactive}});
-            else if (mode=="department")
-                curve->setCounts("Staff by department",stats.departments);
-            else
-                curve->setCounts("Staff by function",stats.roles);
-        };
-        connect(grouping,&QComboBox::currentIndexChanged,&dialog,populate);
-        populate();
-        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close,&dialog);
-        buttons->button(QDialogButtonBox::Close)->setText("Close");
-        connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-        layout->addWidget(buttons);
-        dialog.exec();
-    }
+    void showStatistics() { StaffPayrollUi::statistics(dialogOwner(),selectedId,reportDay);updateDetails(); }
     void showAudit(const QString &memberId={}) {
         if (!reloadProfileData()) return;
         QDialog dialog(dialogOwner());dialog.setFont(uiFont(14));dialog.setObjectName("auditDialog");dialog.setWindowTitle("Staff Activity Log");dialog.resize(1100,520);
@@ -1767,7 +1695,7 @@ private:
         auto *count=new QLabel(&dialog);count->setObjectName("auditCount");layout->addWidget(count);
         auto populate=[&]{grid->setRowCount(0);for(const auto &entry:data.audit){
             const QString date=QDateTime::fromString(entry.timestamp,Qt::ISODateWithMs).toLocalTime().toString("yyyy-MM-dd HH:mm:ss");
-            const QStringList values{date,entry.actor,entry.memberId,entry.memberName,entry.action,entry.details};
+            const QStringList values{date,entry.actor,StaffId::display(entry.memberId),entry.memberName,entry.action,entry.details};
             if (!scope->currentData().toString().isEmpty() && entry.memberId!=scope->currentData().toString()) continue;
             if(!values.join(' ').contains(query->text().trimmed(),Qt::CaseInsensitive))continue;
             int row=grid->rowCount();grid->insertRow(row);for(int c=0;c<values.size();++c){auto *item=new QTableWidgetItem(values[c]);item->setToolTip(values[c]);grid->setItem(row,c,item);}
@@ -1776,16 +1704,7 @@ private:
         connect(scope,&QComboBox::currentIndexChanged,&dialog,populate);populate();
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);layout->addWidget(buttons);connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);dialog.exec();
     }
-    void exportPdf() {
-        QString path=QFileDialog::getSaveFileName(this,"Export Staff PDF","SkySense-Staff.pdf","PDF (*.pdf)");if(path.isEmpty())return;if(!path.endsWith(".pdf",Qt::CaseInsensitive))path+=".pdf";
-        QSaveFile output(path);if(!output.open(QIODevice::WriteOnly)){QMessageBox::warning(this,"Export failed",output.errorString());return;}
-        {QPdfWriter writer(&output);writer.setPageSize(QPageSize(QPageSize::A4));writer.setPageOrientation(QPageLayout::Landscape);writer.setResolution(96);writer.setTitle("SkySense — Staff");
-            QString html="<h1>SkySense — Staff</h1><p>Generated "+QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm")+" · "+QString::number(filtered.size())+" matching members</p><table border='1' cellspacing='0' cellpadding='7'><tr><th>Staff ID</th><th>Name</th><th>Email</th><th>Role</th><th>%4</th><th>Status</th></tr>";
-            html.replace("%4",oracleMode?"CIN":"Department");
-            for(int i:filtered){const auto &m=members[i];html+="<tr>";for(const auto &value:QStringList{m.id,m.name,m.email,m.role,oracleMode?m.cin:m.department,m.status})html+="<td>"+value.toHtmlEscaped()+"</td>";html+="</tr>";}QTextDocument document;document.setHtml(html+"</table>");document.print(&writer);}
-        if(!output.commit()){QMessageBox::warning(this,"Export failed",output.errorString());return;}
-        QMessageBox::information(this,"Export PDF","Staff report saved successfully.");
-    }
+    void exportPdf() { StaffOnCall::show(dialogOwner(),QDate::currentDate()); }
 protected:
     bool eventFilter(QObject *watched,QEvent *event) override {
         if(event->type()==QEvent::DynamicPropertyChange

@@ -12,7 +12,12 @@ struct Identity {
     int revision=0;
     QString email,name,role;
 };
+struct LoginCandidate {
+    QString id,name,email;
+    bool active=false;
+};
 QStringList managerRoles();
+bool membersWithoutLogin(QList<LoginCandidate> &members,QString &error);
 bool authenticate(const QString &email,const QString &password,Identity &identity,QString &error);
 bool current(qint64 id,int revision,const QString &role);
 bool forMember(const QString &staffId,Account &account,QString &error);

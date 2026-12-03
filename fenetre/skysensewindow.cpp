@@ -12,6 +12,7 @@
 #include "maintenanceui.h"
 #include "mainwindow.h"
 #include "appsession.h"
+#include "staffleaveui.h"
 #include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
@@ -621,6 +622,9 @@ void SkySenseWindow::setupLoginUi()
     profileCardAction->setDefaultWidget(profileCard);
     profileMenu->addAction(profileCardAction);
     profileMenu->addSeparator();
+    auto *myLeave=profileMenu->addAction("Mail / Leave requests");
+    myLeave->setObjectName("myLeaveRequests");
+    connect(myLeave,&QAction::triggered,this,[this]{if(AppSession::stillValid())StaffLeaveUi::show(this);});
     auto *manageLogins=profileMenu->addAction("Manage manager accounts");
     manageLogins->setObjectName("manageManagerAccounts");
     connect(profileMenu,&QMenu::aboutToShow,this,[manageLogins]{manageLogins->setVisible(AppSession::isAdministrator());});

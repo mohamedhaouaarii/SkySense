@@ -60,6 +60,11 @@ RESOURCES += resources.qrc
 SOURCES += staff/personnel.cpp staff/planningpersonnel.cpp staff/staffaccountpanel.cpp staff/staffaccounts.cpp staff/staffdata.cpp staff/staffprofile.cpp staff/stafftraining.cpp staff/stafftrainingdialog.cpp staff/staffui.cpp
 HEADERS += staff/personnel.h staff/planningpersonnel.h staff/staffaccountpanel.h staff/staffaccounts.h staff/staffdata.h staff/staffdesign.h staff/staffprofile.h staff/staffstatisticscurve.h staff/stafftraining.h staff/staffui.h
 SOURCES += commun/clicksound.cpp
+SOURCES += staff/staffpayroll.cpp staff/staffmail.cpp staff/staffpayrollui.cpp
+HEADERS += staff/staffpayroll.h staff/staffmail.h staff/staffpayrollui.h
+HEADERS += staff/staffid.h
+SOURCES += staff/staffleave.cpp staff/staffleaveui.cpp
+HEADERS += staff/staffleave.h staff/staffleaveui.h
 HEADERS += commun/clicksound.h
 qtHaveModule(multimedia) {
     QT += multimedia
@@ -67,3 +72,8 @@ qtHaveModule(multimedia) {
 } else:win32 {
     LIBS += -lwinmm
 }
+SOURCES += staff/staffbonus.cpp
+HEADERS += staff/staffbonus.h
+
+SOURCES += staff/staffoncall.cpp
+HEADERS += staff/staffoncall.h
