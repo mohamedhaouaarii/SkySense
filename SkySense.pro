@@ -5,22 +5,20 @@ win32-g++: QMAKE_CXXFLAGS += -finput-charset=UTF-8 -fexec-charset=UTF-8
 win32-msvc*: QMAKE_CXXFLAGS += /utf-8
 
 TEMPLATE = app
-TARGET = SkySense
+TARGET = SkySenseStation
 
-SOURCES += \
-    main.cpp \
-    skysensewindow.cpp \
-    serviceui.cpp \
-    servicemodel.cpp \
-    connection.cpp \
-    apptheme.cpp
+# Version "Station seule" : uniquement la gestion des stations (CRUD + exports PDF),
+# sans connexion utilisateur, tableau de bord ni equipements.
+INCLUDEPATH += commun station
 
-HEADERS += \
-    skysensewindow.h \
-    serviceui.h \
-    servicemodel.h \
-    connection.h \
-    apptheme.h
+SOURCES += main.cpp
 
-FORMS += skysensewindow.ui
+# Commun : connexion unique a Oracle (Singleton) et theme
+SOURCES += commun/connection.cpp commun/apptheme.cpp
+HEADERS += commun/connection.h commun/apptheme.h
+
+# Gestion des stations
+SOURCES += station/stationdata.cpp station/stationui.cpp
+HEADERS += station/stationdata.h station/stationui.h
+
 RESOURCES += resources.qrc

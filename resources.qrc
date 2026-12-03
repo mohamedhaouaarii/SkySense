@@ -1,7 +1,16 @@
 <RCC>
  <qresource prefix="/">
-  <file>styles/services.qss</file>
-  <file>assets/backgrounds/services_alps.png</file>
-  <file>assets/logo/skysense_logo.png</file>
+  <file>styles/station.qss</file>
+  <file>assets/icons/chevron_down.svg</file>
+  <file>assets/logo/skysense_logo_login_hd.png</file>
+  <file>assets/stations/network_map.png</file>
+  <file>assets/stations/station_01.png</file>
+  <file>assets/stations/station_02.png</file>
+  <file>assets/stations/station_03.png</file>
+  <file>assets/stations/station_04.png</file>
+  <file>assets/stations/station_05.png</file>
+  <file>assets/stations/station_06.png</file>
+  <file>assets/stations/station_07.png</file>
+  <file>assets/stations/station_08.png</file>
  </qresource>
 </RCC>

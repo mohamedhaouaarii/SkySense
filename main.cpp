@@ -1,13 +1,51 @@
-#include "skysensewindow.h"
-#include "connection.h"
 #include "apptheme.h"
+#include "connection.h"
+#include "stationui.h"
+
 #include <QApplication>
+#include <QIcon>
+#include <QInputDialog>
+#include <QLineEdit>
+#include <QMainWindow>
 #include <QMessageBox>
-#include <QParallelAnimationGroup>
-#include <QPropertyAnimation>
-#include <QRect>
 #include <QScreen>
-#include <QStyle>
+#include <QSettings>
+
+// Connexion Oracle via la source ODBC (meme principe que l'application complete).
+// Si elle echoue ou est annulee, la page Stations s'ouvre en mode apercu (donnees temporaires).
+static void tryOracleConnection(const QApplication &app)
+{
+    if (app.arguments().contains("--skip-oracle"))
+        return;
+
+    QSettings settings;
+    bool accepted = false;
+    const QString dsn = QInputDialog::getText(
+        nullptr, "Oracle connection", "ODBC data source name:", QLineEdit::Normal,
+        settings.value("oracle/dsn", "SKYSENSE").toString(), &accepted).trimmed();
+    if (!accepted)
+        return;
+    const QString userName = QInputDialog::getText(
+        nullptr, "Oracle connection", "Oracle user name:", QLineEdit::Normal,
+        settings.value("oracle/user", "SKYSENSE").toString(), &accepted).trimmed();
+    if (!accepted)
+        return;
+    const QString password = QInputDialog::getText(
+        nullptr, "Oracle connection", "Oracle password:", QLineEdit::Password,
+        QString(), &accepted);
+    if (!accepted)
+        return;
+
+    settings.setValue("oracle/dsn", dsn);
+    settings.setValue("oracle/user", userName);
+
+    QString error;
+    if (!Connection::createInstance().createConnection(dsn, userName, password, &error)) {
+        QMessageBox::warning(nullptr, "Oracle connection failed",
+                             "Could not connect through the selected ODBC data source.\n\n" + error
+                             + "\n\nThe application will open in preview mode; its sample data remain temporary.");
+    }
+}
 
 int main(int argc, char *argv[])
 {
@@ -17,39 +55,17 @@ int main(int argc, char *argv[])
     app.setStyle("Fusion");
     AppTheme::instance()->initialize();
 
-    // On recupere l instance unique du singleton
-    Connection &c = Connection::createInstance();
+    tryOracleConnection(app);
 
-    // On tente d etablir la connexion (ODBC / Oracle)
-    bool test = c.createConnection();
+    QMainWindow window;
+    window.setWindowTitle("SkySense - Stations");
+    window.setWindowIcon(QIcon(":/assets/logo/skysense_logo_login_hd.png"));
+    auto *stationPage = new QWidget;
+    setupStationUi(stationPage);
+    window.setCentralWidget(stationPage);
 
-    SkySenseWindow window;
-    const QRect available=app.primaryScreen()->availableGeometry();
-    QSize targetSize(qMin(window.width(),available.width()-48),qMin(window.height(),available.height()-80));
-    targetSize.setWidth(qMax(980,targetSize.width()));
-    targetSize.setHeight(qMax(640,targetSize.height()));
-    const QRect finalGeometry=QStyle::alignedRect(Qt::LeftToRight,Qt::AlignCenter,targetSize,available);
-    QRect startGeometry=finalGeometry;
-    startGeometry.translate(0,42);
-    window.setGeometry(startGeometry);
-    window.setWindowOpacity(0.0);
+    const QRect available = app.primaryScreen()->availableGeometry();
+    window.resize(qMin(1440, available.width() - 48), qMin(900, available.height() - 80));
     window.show();
-    auto *intro=new QParallelAnimationGroup(&window);
-    auto *fade=new QPropertyAnimation(&window,"windowOpacity",intro);
-    fade->setDuration(950); fade->setStartValue(0.0); fade->setEndValue(1.0);
-    fade->setEasingCurve(QEasingCurve::OutCubic);
-    auto *slide=new QPropertyAnimation(&window,"geometry",intro);
-    slide->setDuration(950); slide->setStartValue(startGeometry); slide->setEndValue(finalGeometry);
-    slide->setEasingCurve(QEasingCurve::OutCubic);
-    intro->start(QAbstractAnimation::DeleteWhenStopped);
-
-    //************************Test Connection BD**************************//
-    if (test) {
-        QMessageBox::information(nullptr, QObject::tr("Base de donnees"),
-                                 QObject::tr("Connexion reussie."), QMessageBox::Ok);
-    } else {
-        QMessageBox::critical(nullptr, QObject::tr("Base de donnees"),
-                              QObject::tr("Echec de la connexion."), QMessageBox::Ok);
-    }
     return app.exec();
 }
