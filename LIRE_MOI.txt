@@ -1,0 +1,8 @@
+SkySense - Module SERVICE (Oracle via ODBC)
+=========================================
+1. Open SkySense.pro with Qt Creator (Qt kit with SQL/QODBC).
+2. Configure the 64-bit ODBC DSN SKYSENSE for Oracle at localhost:1521/XEPDB1.
+3. Run service_sqlplus.sql once as the SKYSENSE user for schema setup.
+4. Build and run. On startup, the app creates the six example services if SERVICE is empty and makes the eight names shown in the Staff screenshot available to Services. Only those eight appear in the service assignee picker; Meriem's personnel record is left intact but is not assigned to services.
+5. New demo personnel records use clearly marked DEMO-ASG CIN placeholders because the screenshots provide names but no actual CIN values. Replace these placeholders with real CINs before using the records as real personnel.
+6. Service records use SERVICE and assignments use AFFECTER(ID_PERSONNEL, ID_SERVICE). PRIX is in DT with two decimal places.
