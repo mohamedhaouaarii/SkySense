@@ -202,7 +202,6 @@ QPair<QString, QString> statColor(const QString &s) {
     return {"#dbe8ff", "#2f62d9"};
 }
 int prioW(const QString &p) { return p == "High" ? 3 : (p == "Medium" ? 2 : 1); }
-int statRank(const QString &s) { return s == "Overdue" ? 0 : (s == "In Progress" ? 1 : (s == "Planned" ? 2 : 3)); }
 QString healthText(int h) { return h < 0 ? "Not recorded" : h >= 70 ? "Good" : (h >= 40 ? "Degraded" : "Critical"); }
 
 QLocale englishLocale() { return QLocale(QLocale::English, QLocale::UnitedStates); }
@@ -772,12 +771,12 @@ QWidget *MainWindow::buildMaintenancePage()
     // ---- Search, filters, and sorting (B1 + B2)
     auto *filterSection = new QWidget(page); filterSection->setObjectName("maintenanceFilters"); prepareFadeIn(filterSection);
     auto *fl = new QHBoxLayout(filterSection); fl->setContentsMargins(0, 0, 0, 0);
-    search = new QLineEdit; search->setPlaceholderText("Search intervention ID, title, equipment or technician...");
+    search = new QLineEdit; search->setPlaceholderText("Search intervention title, equipment or technician...");
     search->setMinimumWidth(0);
     search->setClearButtonEnabled(true); search->addAction(maintenanceIcon("search", QColor("#5d77ad")), QLineEdit::LeadingPosition);
     fStatus = new QComboBox; fStatus->addItems({"All statuses", "Planned", "In Progress", "Overdue", "Completed"});
     fPeriod = new QComboBox; fPeriod->addItems({"All periods", "Today", "Next 7 days", "Last 30 days"});
-    fSort = new QComboBox; fSort->addItems({"Sort: due date", "Sort: priority", "Sort: status", "Sort: delay"});
+    fSort = new QComboBox; fSort->addItem("Sort: priority");
     auto *clearFilters = new QPushButton("Clear filters"); clearFilters->setObjectName("clearMaintenanceFilters");
     clearFilters->setProperty("link", true);
     for (auto *control : {static_cast<QWidget *>(search), static_cast<QWidget *>(fStatus),
@@ -830,11 +829,8 @@ QWidget *MainWindow::buildMaintenancePage()
     root->addWidget(count);
     table = new MaintenanceTable;
     table->setHorizontalHeaderLabels({"ID", "Intervention / equipment", "Scheduled date", "Priority", "Technician", "Status", "Delay", "Actions"});
-    auto *hh = table->horizontalHeader(); hh->setSortIndicatorShown(true); hh->setSortIndicator(2,Qt::AscendingOrder);
-    connect(hh, &QHeaderView::sectionClicked, this, [this](int c) {      // B1: sort when a column header is clicked.
-        static const QMap<int, int> m = {{2, 0}, {3, 1}, {5, 2}, {6, 3}};
-        if (m.contains(c)) fSort->setCurrentIndex(m[c]);
-    });
+    table->setColumnHidden(0, true); // Keep the database identifier internally, but do not display it in the table.
+    auto *hh = table->horizontalHeader(); hh->setSortIndicatorShown(true); hh->setSortIndicator(3,Qt::DescendingOrder);
     connect(table, &QTableWidget::itemSelectionChanged, this, [this] {
         int r = table->currentRow();
         if (r >= 0 && table->item(r, 0)) { selId = table->item(r, 0)->data(Qt::UserRole).toString(); showDetail(); }
@@ -1155,15 +1151,9 @@ QVector<int> MainWindow::filtered() const
         if (p == 3 && !(it.plannedStart <= now && it.plannedStart >= now.addDays(-30))) continue;
         r << i;
     }
-    int s = fSort->currentIndex();
     std::stable_sort(r.begin(), r.end(), [&](int a, int b) {
         const auto &x = data[a]; const auto &y = data[b];
-        switch (s) {
-        case 1:  return prioW(x.priority) > prioW(y.priority);
-        case 2:  return statRank(effStatus(x)) < statRank(effStatus(y));
-        case 3:  return delayHours(x) > delayHours(y);
-        default: return x.plannedStart < y.plannedStart;
-        }
+        return prioW(x.priority) > prioW(y.priority);
     });
     return r;
 }
@@ -1194,7 +1184,7 @@ void MainWindow::refresh()
 
     QVector<int> rows = filtered();
     if (rows.isEmpty()) selId.clear();
-    count->setText(QString("Showing %1 of %2 interventions  •  Click a column heading to sort").arg(rows.size()).arg(data.size()));
+    count->setText(QString("Showing %1 of %2 interventions  •  Sorted by priority").arg(rows.size()).arg(data.size()));
     table->blockSignals(true); table->clearContents(); table->setRowCount(rows.size());
     int selRow = -1;
     for (int r = 0; r < rows.size(); ++r) {
@@ -1466,47 +1456,43 @@ void MainWindow::exportList()
     QString rows;
     for (int i : filtered()) {
         const auto &it = data[i]; const Equipment *e = equip(it.equipId);
-        const QString equipmentName = e
-                                          ? (databaseBacked ? QStringLiteral("%1 (%2)").arg(e->name, it.equipId) : e->name)
-                                          : QStringLiteral("Not assigned");
+        const QString equipmentName = e ? e->name : QStringLiteral("Not assigned");
         const QString stationName = databaseBacked ? it.stationName
                                                     : (e ? e->station : QStringLiteral("Not specified"));
         const QString date = it.plannedStart.isValid()
                                  ? englishLocale().toString(it.plannedStart, "MMM d, yyyy HH:mm") + QStringLiteral(" – ")
                                        + (it.plannedEnd.isValid() ? englishLocale().toString(it.plannedEnd, "HH:mm") : QStringLiteral("—"))
                                  : QStringLiteral("—");
-        rows += QString("<tr><td>%1</td><td>%2<br><small>Station %3</small></td><td>%4</td><td>%5</td><td>%6</td><td>%7</td></tr>")
-                    .arg(it.id, equipmentName, stationName, date, it.priority, it.tech, effStatus(it));
+        rows += QString("<tr><td>%1<br><small>Station %2</small></td><td>%3</td><td>%4</td><td>%5</td><td>%6</td></tr>")
+                    .arg(equipmentName, stationName, date, it.priority, it.tech, effStatus(it));
     }
     writePdf(this, "skysense_maintenance_report.pdf",
         "<h1 style='color:#0b1437'>SkySense — Maintenance Report</h1><p>Generated on " +
         englishLocale().toString(QDateTime::currentDateTime(), "MMM d, yyyy HH:mm") + "</p>"
         "<table border='1' cellspacing='0' cellpadding='6' width='100%'><tr style='background:#e6eefc'>"
-        "<th>ID</th><th>Equipment</th><th>Due date</th><th>Priority</th><th>Technician</th><th>Status</th></tr>" + rows + "</table>");
+        "<th>Equipment</th><th>Due date</th><th>Priority</th><th>Technician</th><th>Status</th></tr>" + rows + "</table>");
 }
 void MainWindow::exportSheet()
 {
     int k = idxOf(selId); if (k < 0) { showMessage(this, QMessageBox::Information, "PDF report", "Select an intervention first."); return; }
     const auto &it = data[k]; const Equipment *e = equip(it.equipId);
     auto dt = [](const QDateTime &d) { return d.isValid() ? englishLocale().toString(d, "MMM d, yyyy HH:mm") : QString("—"); };
-    const QString equipmentName = e
-                                      ? (databaseBacked ? QStringLiteral("%1 (%2)").arg(e->name, it.equipId) : e->name)
-                                      : QStringLiteral("Not assigned");
+    const QString equipmentName = e ? e->name : QStringLiteral("Not assigned");
     const QString equipmentModel = e && !e->model.trimmed().isEmpty() ? e->model : QStringLiteral("—");
     const QString stationName = databaseBacked ? it.stationName
                                                 : (e && !e->station.trimmed().isEmpty() ? e->station : QStringLiteral("Not specified"));
     const QString equipmentLocation = databaseBacked && e && !e->station.trimmed().isEmpty()
                                           ? e->station : QStringLiteral("—");
-    writePdf(this, it.id + ".pdf", QString(
-        "<h1 style='color:#0b1437'>Intervention Report %1</h1><table border='1' cellspacing='0' cellpadding='7' width='100%'>"
-        "<tr><td><b>Equipment</b></td><td>%2 (%3)</td></tr><tr><td><b>Station</b></td><td>%4</td></tr>"
-        "<tr><td><b>Equipment location</b></td><td>%5</td></tr><tr><td><b>Technician</b></td><td>%6</td></tr>"
-        "<tr><td><b>Priority / Status</b></td><td>%7 / %8</td></tr>"
-        "<tr><td><b>Planned start</b></td><td>%9</td></tr><tr><td><b>Planned end</b></td><td>%10</td></tr>"
-        "<tr><td><b>Actual start</b></td><td>%11</td></tr><tr><td><b>Actual end</b></td><td>%12</td></tr>"
-        "<tr><td><b>Delay</b></td><td>%13 h</td></tr><tr><td><b>Description</b></td><td>%14</td></tr>"
-        "<tr><td><b>Work report</b></td><td>%15</td></tr></table>")
-        .arg(it.id, equipmentName, equipmentModel, stationName, equipmentLocation, it.tech, it.priority, effStatus(it), dt(it.plannedStart))
+    writePdf(this, "skysense_intervention_report.pdf", QString(
+        "<h1 style='color:#0b1437'>Intervention Report</h1><table border='1' cellspacing='0' cellpadding='7' width='100%'>"
+        "<tr><td><b>Equipment</b></td><td>%1 (%2)</td></tr><tr><td><b>Station</b></td><td>%3</td></tr>"
+        "<tr><td><b>Equipment location</b></td><td>%4</td></tr><tr><td><b>Technician</b></td><td>%5</td></tr>"
+        "<tr><td><b>Priority / Status</b></td><td>%6 / %7</td></tr>"
+        "<tr><td><b>Planned start</b></td><td>%8</td></tr><tr><td><b>Planned end</b></td><td>%9</td></tr>"
+        "<tr><td><b>Actual start</b></td><td>%10</td></tr><tr><td><b>Actual end</b></td><td>%11</td></tr>"
+        "<tr><td><b>Delay</b></td><td>%12 h</td></tr><tr><td><b>Description</b></td><td>%13</td></tr>"
+        "<tr><td><b>Work report</b></td><td>%14</td></tr></table>")
+        .arg(equipmentName, equipmentModel, stationName, equipmentLocation, it.tech, it.priority, effStatus(it), dt(it.plannedStart))
         .arg(dt(it.plannedEnd), dt(it.realStart), dt(it.realEnd), QString::number(delayHours(it)),
              it.desc.toHtmlEscaped(), it.report.toHtmlEscaped()));
 }
@@ -1558,7 +1544,7 @@ void MainWindow::exportChecklist()
         "<table border='1' cellspacing='0' cellpadding='7' width='100%' "
         "style='border-color:#cbd8ea'>"
         "<tr><td><b>Station</b></td><td>________________________________________</td></tr>"
-        "<tr><td><b>Equipment / ID</b></td><td>________________________________________</td></tr>"
+        "<tr><td><b>Equipment</b></td><td>________________________________________</td></tr>"
         "<tr><td><b>Technician</b></td><td>%1</td></tr>"
         "<tr><td><b>Date</b></td><td>____________________</td></tr>"
         "</table><h2 style='color:#0b1437'>Checks to complete</h2>"
