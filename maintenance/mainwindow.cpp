@@ -1497,28 +1497,21 @@ void MainWindow::exportSheet()
              it.desc.toHtmlEscaped(), it.report.toHtmlEscaped()));
 }
 
-// I1: a reusable blank checklist guides the technician during the visit.
-// It is intentionally independent from the CRUD and Oracle data.
+// I1: the selected intervention supplies the technician for the field checklist.
+// Exporting the PDF does not write any data to Oracle.
 void MainWindow::exportChecklist()
 {
-    QStringList technicianOptions;
-    for (const Technician &technician : techs) {
-        const QString name = technician.name.trimmed();
-        if (technician.active && technician.certified && !name.isEmpty()
-            && !technicianOptions.contains(name, Qt::CaseInsensitive)) {
-            technicianOptions.append(name);
-        }
+    const int selectedIndex = idxOf(selId);
+    if (selectedIndex < 0) {
+        showMessage(this, QMessageBox::Information, "Maintenance checklist",
+                    "Select an intervention first so SkySense can use its assigned technician.");
+        return;
     }
 
-    bool accepted = false;
-    const QString technicianName = QInputDialog::getItem(
-        this, "Maintenance checklist", "Choose a technician or type another name:",
-        technicianOptions, 0, true, &accepted).trimmed();
-    if (!accepted)
-        return;
+    const QString technicianName = data[selectedIndex].tech.trimmed();
     if (technicianName.isEmpty()) {
         showMessage(this, QMessageBox::Warning, "Maintenance checklist",
-                    "Enter or select a technician name.");
+                    "The selected intervention has no technician. Assign one before exporting the checklist.");
         return;
     }
 
