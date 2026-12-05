@@ -57,6 +57,9 @@ public:
                  QString *generatedId = nullptr) const;
     bool modifier(const StationRecord &record, const QString &originalId,
                   QString *error = nullptr) const;
+    // Nombre de membres du personnel qui gerent la station (lignes GERER).
+    bool nombreGestionnaires(const QString &stationId, int *count, QString *error = nullptr) const;
+    // Supprime la station et ses lignes GERER (meme transaction) ; le personnel est conserve.
     bool supprimer(const QString &stationId, QString *error = nullptr) const;
 };
 

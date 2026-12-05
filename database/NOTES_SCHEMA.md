@@ -42,7 +42,8 @@ Référence : `SCHEMA_APPROUVE_PROFA.pdf`, identique à `UML diagrams (4).pdf`.
 10. Types/longueurs non précisés dans le PDF : ID_STATION et IDENTIFIANT_EQUIPEMENT en VARCHAR2(30),
     autres identifiants NUMBER. NUMERO_SERIE n'est pas UNIQUE dans le PDF : unicité contrôlée seulement par l'application.
 11. CODE de maintenance généré automatiquement (`MT-AAAA-NNN`) car le formulaire n'a pas de champ Code.
-12. Suppression : une station gérée, ou un membre du personnel encore lié (SUIVRE/REALISER/AFFECTER/GERER),
+12. Suppression : une station gérée est supprimée avec ses lignes GERER (même transaction, après confirmation ;
+    le personnel est conservé). Un membre du personnel encore lié (SUIVRE/REALISER/AFFECTER/GERER)
     n'est pas supprimé ; un message demande de retirer les liens d'abord. Les lignes d'association
     d'une maintenance ou d'un service sont supprimées avec eux (même transaction).
 13. Fonction « Find Replacement » (équipement de réserve sans responsable) : avec SUIVRE 1,1 il n'existe plus

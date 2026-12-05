@@ -18,7 +18,7 @@ SOURCES += commun/connection.cpp commun/apptheme.cpp
 HEADERS += commun/connection.h commun/apptheme.h
 
 # Gestion des stations
-SOURCES += station/stationdata.cpp station/stationui.cpp
-HEADERS += station/stationdata.h station/stationui.h
+SOURCES += station/stationdata.cpp station/stationui.cpp station/localassignment.cpp
+HEADERS += station/stationdata.h station/stationui.h station/localassignment.h
 
 RESOURCES += resources.qrc

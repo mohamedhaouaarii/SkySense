@@ -1,5 +1,6 @@
 #include "apptheme.h"
 #include "connection.h"
+#include "localassignment.h"
 #include "stationdata.h"
 #include "stationui.h"
 
@@ -39,6 +40,7 @@
 #include <QRegularExpressionValidator>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QSpinBox>
@@ -221,7 +223,7 @@ QString friendlyStationError(const QString &raw, const QString &action) {
         return QString::fromUtf8("Une des valeurs saisies est trop longue pour la base de données. "
                                  "Raccourcissez le texte (nom, ville ou région) puis recommencez.");
     if ((has("ORA-01400") || has("ORA-01407")) && has("ID_STATION"))
-        return QString::fromUtf8("L'identifiant automatique n'est pas encore configuré dans Oracle.\n\n"
+        return QString::fromUtf8("L'identifiant automatique n'est pas encore configuré dans la base de données.\n\n"
                                  "Exécutez une fois le script database/ajout_id_auto_station.sql "
                                  "(connecté en tant que SKYSENSE), puis recommencez.");
     if (has("ORA-04098") || has("ORA-04052") || has("SEQ_STATION") || has("TRG_STATION_ID"))
@@ -245,10 +247,10 @@ QString friendlyStationError(const QString &raw, const QString &action) {
                                  "database/skysense_schema_profa.sql puis redémarrez l'application.");
     if (has("ORA-01017") || has("ORA-12154") || has("ORA-12541") || has("ORA-12514") || has("ORA-03113") ||
         has("ORA-03114") || has("ORA-03135") || has("NOT CONNECTED") || has("ODBC") || has("CONNECTION"))
-        return QString::fromUtf8("Connexion à la base Oracle impossible ou interrompue. Vérifiez que le "
-                                 "serveur Oracle est démarré et que la source ODBC SKYSENSE est correcte, "
+        return QString::fromUtf8("Connexion à la base de données impossible ou interrompue. Vérifiez que le "
+                                 "serveur de la base est démarré et que la source ODBC SKYSENSE est correcte, "
                                  "puis recommencez.");
-    if (has("NOT FOUND IN ORACLE"))
+    if (has("NOT FOUND IN THE DATABASE"))
         return QString::fromUtf8("Cette station n'existe plus dans la base (elle a peut-être été supprimée "
                                  "par un autre utilisateur). Actualisez la liste.");
     return QString::fromUtf8("Une erreur inattendue est survenue pendant l'opération. "
@@ -342,7 +344,7 @@ protected:
 
         if (labels.isEmpty()) {
             painter.setPen(AppTheme::pen(painter, QColor("#63779b")));
-            painter.drawText(rect(), Qt::AlignCenter, "No matching stations");
+            painter.drawText(rect(), Qt::AlignCenter, "No matching equipment");
             return;
         }
 
@@ -376,6 +378,120 @@ protected:
             painter.drawText(QRectF(left + slotWidth * index, bottom + 7,
                                     slotWidth, height() - bottom - 8),
                              Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, labels[index]);
+            painter.setFont(valueFont);
+        }
+    }
+};
+
+class RegionalStationAvailabilityChart final : public QWidget {
+    QStringList labels;
+    QStringList equipmentCounts;
+    QVector<int> availableValues;
+    QVector<int> unavailableValues;
+
+public:
+    RegionalStationAvailabilityChart(QStringList regionLabels, QVector<int> available,
+                                     QVector<int> unavailable, QStringList counts)
+        : labels(std::move(regionLabels)), equipmentCounts(std::move(counts)),
+          availableValues(std::move(available)),
+          unavailableValues(std::move(unavailable)) {
+        setMinimumHeight(240);
+        setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        setAttribute(Qt::WA_TranslucentBackground);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setRenderHint(QPainter::TextAntialiasing);
+
+        const qreal left = 38;
+        const qreal right = width() - 12;
+        const qreal top = 52;
+        const qreal bottom = height() - 72;
+        const qreal plotHeight = bottom - top;
+        const qreal plotWidth = right - left;
+        if (plotHeight <= 0 || plotWidth <= 0)
+            return;
+
+        const QColor availableColor("#00bd70");
+        const QColor unavailableColor("#fa354b");
+        QFont legendFont = painter.font();
+        legendFont.setPointSize(8);
+        painter.setFont(legendFont);
+        painter.setPen(AppTheme::pen(painter, Qt::NoPen));
+        painter.setBrush(AppTheme::brush(painter, availableColor));
+        painter.drawRoundedRect(QRectF(left, 13, 11, 11), 2, 2);
+        painter.setPen(AppTheme::pen(painter, QColor("#52688e")));
+        painter.drawText(QRectF(left + 16, 9, 84, 19), Qt::AlignLeft | Qt::AlignVCenter,
+                         QString::fromUtf8("Disponible"));
+        painter.setPen(AppTheme::pen(painter, Qt::NoPen));
+        painter.setBrush(AppTheme::brush(painter, unavailableColor));
+        painter.drawRoundedRect(QRectF(left + 112, 13, 11, 11), 2, 2);
+        painter.setPen(AppTheme::pen(painter, QColor("#52688e")));
+        painter.drawText(QRectF(left + 128, 9, 125, 19), Qt::AlignLeft | Qt::AlignVCenter,
+                         QString::fromUtf8("Non disponible"));
+
+        QFont axisFont = painter.font();
+        axisFont.setPointSize(8);
+        painter.setFont(axisFont);
+        for (int tick = 0; tick <= 4; ++tick) {
+            const int value = tick * 25;
+            const qreal y = bottom - plotHeight * value / 100.0;
+            painter.setPen(AppTheme::pen(painter, QPen(QColor("#e2eaf4"), 1)));
+            painter.drawLine(QPointF(left, y), QPointF(right, y));
+            painter.setPen(AppTheme::pen(painter, QColor("#63779b")));
+            painter.drawText(QRectF(0, y - 8, left - 6, 16), Qt::AlignRight | Qt::AlignVCenter,
+                             QString::number(value) + "%");
+        }
+
+        if (labels.isEmpty()) {
+            painter.setPen(AppTheme::pen(painter, QColor("#63779b")));
+            painter.drawText(rect(), Qt::AlignCenter, "No equipment data for these regions");
+            return;
+        }
+
+        const qreal slotWidth = plotWidth / labels.size();
+        const qreal barWidth = qMin(23.0, slotWidth * 0.28);
+        QFont valueFont = painter.font();
+        valueFont.setBold(true);
+        valueFont.setPointSize(8);
+        painter.setFont(valueFont);
+        for (int index = 0; index < labels.size(); ++index) {
+            const int values[] = {availableValues.value(index), unavailableValues.value(index)};
+            const QColor colors[] = {availableColor, unavailableColor};
+            for (int series = 0; series < 2; ++series) {
+                const int value = qBound(0, values[series], 100);
+                const qreal barHeight = plotHeight * value / 100.0;
+                const qreal centerX = left + slotWidth * (index + 0.5) +
+                                      (series == 0 ? -barWidth / 2 - 2 : barWidth / 2 + 2);
+                const QRectF barRect(centerX - barWidth / 2, bottom - barHeight,
+                                     barWidth, barHeight);
+                painter.setPen(AppTheme::pen(painter, Qt::NoPen));
+                painter.setBrush(AppTheme::brush(painter, colors[series]));
+                if (barHeight > 0)
+                    painter.drawRoundedRect(barRect, 4, 4);
+                painter.setPen(AppTheme::pen(painter, QColor("#26365e")));
+                painter.drawText(QRectF(centerX - slotWidth / 2, qMax(top, bottom - barHeight - 19),
+                                        slotWidth, 17), Qt::AlignCenter,
+                                 QString::number(value) + "%");
+            }
+
+            QFont labelFont = painter.font();
+            labelFont.setBold(false);
+            labelFont.setPointSize(8);
+            painter.setFont(labelFont);
+            painter.setPen(AppTheme::pen(painter, QColor("#52688e")));
+            const QRectF regionRect(left + slotWidth * index, bottom + 4, slotWidth, 34);
+            painter.drawText(regionRect, Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap,
+                             labels[index]);
+            QFont countFont = painter.font();
+            countFont.setPointSize(7);
+            painter.setFont(countFont);
+            painter.drawText(QRectF(left + slotWidth * index, bottom + 39,
+                                    slotWidth, 18), Qt::AlignHCenter | Qt::AlignVCenter,
+                             equipmentCounts.value(index));
             painter.setFont(valueFont);
         }
     }
@@ -443,12 +559,17 @@ protected:
 
 QWidget *metricCard(const QString &title, const QString &value, const QString &tail,
                     const QString &trend, const QString &tone, const QString &glyph,
-                    const QString &valueObjectName) {
+                    const QString &valueObjectName, bool compact = false) {
     auto *frame = card("metric");
     frame->setProperty("tone", tone);
     auto *horizontal = new QHBoxLayout(frame);
-    horizontal->setContentsMargins(14, 16, 12, 14);
-    horizontal->setSpacing(12);
+    // Mode compact (fenêtre Statistics) : marges réduites et pas de mini-barres,
+    // pour que les 5 cartes tiennent sur une ligne sans couper le texte.
+    if (compact)
+        horizontal->setContentsMargins(12, 12, 10, 12);
+    else
+        horizontal->setContentsMargins(14, 16, 12, 14);
+    horizontal->setSpacing(compact ? 10 : 12);
     const QColor accent = tone == "green" ? QColor("#00b863") :
                           tone == "red" ? QColor("#ff3859") :
                           tone == "purple" ? QColor("#7948ff") : QColor("#0785ff");
@@ -456,19 +577,28 @@ QWidget *metricCard(const QString &title, const QString &value, const QString &t
 
     auto *vertical = new QVBoxLayout;
     vertical->setSpacing(4);
-    vertical->addWidget(label(title, "metricTitle"));
+    auto *titleLabel = label(title, "metricTitle");
+    vertical->addWidget(titleLabel);
     auto *numberLine = new QHBoxLayout;
     numberLine->setSpacing(6);
     auto *number = label(value, "number");
     number->setObjectName(valueObjectName);
-    numberLine->addWidget(number);
-    numberLine->addWidget(label(tail, "muted"), 1, Qt::AlignBottom);
+    numberLine->addWidget(number, 0, Qt::AlignBottom);
+    auto *tailLabel = label(tail, "muted");
+    numberLine->addWidget(tailLabel, 1, Qt::AlignBottom);
     vertical->addLayout(numberLine);
     auto *trendLabel = label(trend, "trend");
     trendLabel->setProperty("tone", tone);
     vertical->addWidget(trendLabel);
+    if (compact) {
+        // Le texte passe à la ligne au lieu d'être coupé si la carte est étroite.
+        titleLabel->setWordWrap(true);
+        tailLabel->setWordWrap(true);
+        trendLabel->setWordWrap(true);
+    }
     horizontal->addLayout(vertical, 1);
-    horizontal->addWidget(new StationMiniBars(accent), 0, Qt::AlignVCenter);
+    if (!compact)
+        horizontal->addWidget(new StationMiniBars(accent), 0, Qt::AlignVCenter);
     frame->setMinimumHeight(118);
     return frame;
 }
@@ -581,9 +711,13 @@ public:
         auto *exportButton = stationActionButton("B3 Export PDF", "export");
         auto *decisionButton = stationActionButton("I1 Decision", "chart");
         auto *equipmentStateButton = stationActionButton(QString::fromUtf8("État d'équipement"), "equipment");
+        auto *localAssignmentButton = stationActionButton(QString::fromUtf8("Affectations fichier"), "equipment");
+        localAssignmentButton->setToolTip(QString::fromUtf8(
+            "Gérer les affectations station-équipement dans un fichier local, sans écriture dans la base de données."));
         actions->addWidget(exportButton);
         actions->addWidget(decisionButton);
         actions->addWidget(equipmentStateButton);
+        actions->addWidget(localAssignmentButton);
         actions->addWidget(statisticsButton);
         actions->addWidget(editStationButton);
         actions->addWidget(deleteStationButton);
@@ -688,6 +822,7 @@ public:
         QObject::connect(exportButton, &QPushButton::clicked, this, [this] { exportPdf(); });
         QObject::connect(decisionButton, &QPushButton::clicked, this, [this] { showDecision(); });
         QObject::connect(equipmentStateButton, &QPushButton::clicked, this, [this] { showEquipmentState(); });
+        QObject::connect(localAssignmentButton, &QPushButton::clicked, this, [this] { showLocalAssignments(); });
         refreshTable();
         QObject::connect(AppTheme::instance(), &AppTheme::changed, this, [this](bool) { refreshTable(); });
         auto *pulseTimer=new QTimer(this);
@@ -720,9 +855,10 @@ public:
 
     void showStatistics() {
         struct RegionSummary {
-            int stations = 0;
-            int online = 0;
-            int availability = 0;
+            int equipmentCount = 0;
+            int available = 0;
+            int unavailable = 0;
+            QSet<QString> counted; // un equipement n'est compte qu'une fois par region
         };
 
         int online = 0;
@@ -731,6 +867,7 @@ public:
         int totalEquipment = 0;
         int totalAvailability = 0;
         QMap<QString, RegionSummary> regions;
+        QMap<QString, QString> visibleStationRegions;
         for (int stationIndex : visibleStationIndices) {
             const Station &station = stations[stationIndex];
             if (station.status == "Online")
@@ -744,10 +881,36 @@ public:
 
             const QString stationArea = stationRegion(station);
             const QString region = stationArea.isEmpty() ? QStringLiteral("Unspecified") : stationArea;
-            RegionSummary &summary = regions[region];
-            ++summary.stations;
-            summary.online += station.status == "Online";
-            summary.availability += station.availability;
+            visibleStationRegions.insert(station.id.toCaseFolded(), region);
+            if (!regions.contains(region))
+                regions.insert(region, RegionSummary{});
+        }
+
+        QVector<EquipmentStateRecord> equipmentItems;
+        QString equipmentLoadError;
+        const bool equipmentLoaded = loadEquipmentItems(&equipmentItems, &equipmentLoadError);
+        if (equipmentLoaded) {
+            // Le lien station-equipement passe par GERER -> PERSONNEL -> EQUIPEMENT : un meme
+            // equipement peut donc apparaitre sous plusieurs stations. On le compte une seule fois
+            // dans la carte "Equipment" et une seule fois par region.
+            QSet<QString> distinctEquipment;
+            for (const EquipmentStateRecord &equipment : equipmentItems) {
+                const auto regionIt = visibleStationRegions.constFind(equipment.stationId.toCaseFolded());
+                if (regionIt == visibleStationRegions.cend())
+                    continue;
+                const QString equipmentKey = equipment.equipmentId.toCaseFolded();
+                distinctEquipment.insert(equipmentKey);
+                RegionSummary &summary = regions[regionIt.value()];
+                if (summary.counted.contains(equipmentKey))
+                    continue;
+                summary.counted.insert(equipmentKey);
+                ++summary.equipmentCount;
+                if (equipment.available)
+                    ++summary.available;
+                else
+                    ++summary.unavailable;
+            }
+            totalEquipment = distinctEquipment.size();
         }
 
         const int total = visibleStationIndices.size();
@@ -757,8 +920,8 @@ public:
 
         QDialog dialog(this);
         dialog.setWindowTitle("Nour's Station - Statistics");
-        dialog.resize(860, 600);
-        dialog.setMinimumSize(700, 500);
+        dialog.resize(1120, 640);
+        dialog.setMinimumSize(820, 520);
         auto *layout = new QVBoxLayout(&dialog);
         layout->setContentsMargins(18, 16, 18, 14);
         layout->setSpacing(10);
@@ -772,13 +935,21 @@ public:
         auto *metrics = new QHBoxLayout;
         metrics->setSpacing(8);
         metrics->addWidget(metricCard("Stations", QString::number(total), "shown",
-                                      "Current results", "blue", "equipment", "statsTotal"), 1);
-        metrics->addWidget(metricCard("Online", QString::number(online), "active",
-                                      "Current results", "green", "wifi", "statsOnline"), 1);
+                                      "Current results", "blue", "equipment", "statsTotal", true), 1);
+        // Station disponible = Online ; non disponible = Maintenance ou Offline.
+        const int stationsUnavailable = maintenance + offline;
+        const int pctAvailable = total == 0 ? 0 : qRound(100.0 * online / total);
+        const int pctUnavailable = total == 0 ? 0 : 100 - pctAvailable;
+        metrics->addWidget(metricCard(QString::fromUtf8("Disponibles"), QString::number(online),
+                                      QString("%1 %").arg(pctAvailable),
+                                      QString::fromUtf8("Stations Online"), "green", "wifi", "statsOnline", true), 1);
+        metrics->addWidget(metricCard(QString::fromUtf8("Non disponibles"), QString::number(stationsUnavailable),
+                                      QString("%1 %").arg(pctUnavailable),
+                                      QString::fromUtf8("Maintenance ou Offline"), "red", "offline", "statsOffline", true), 1);
         metrics->addWidget(metricCard("Equipment", QString::number(totalEquipment), "items",
-                                      "Across shown stations", "purple", "equipment", "statsEquipment"), 1);
+                                      "Across shown stations", "purple", "equipment", "statsEquipment", true), 1);
         metrics->addWidget(metricCard("Availability", QString::number(averageAvailability) + "%",
-                                      "average", "Across shown stations", "red", "gauge", "statsAvailability"), 1);
+                                      "average", "Across shown stations", "red", "gauge", "statsAvailability", true), 1);
         layout->addLayout(metrics);
 
         auto *columns = new QHBoxLayout;
@@ -798,21 +969,47 @@ public:
 
         auto *regionColumn = new QVBoxLayout;
         regionColumn->setSpacing(8);
-        regionColumn->addWidget(label("Regional Availability", "mapTitle"));
-        QStringList regionNames;
-        QVector<int> regionAvailability;
-        QVector<QColor> regionColors;
-        for (auto it = regions.constBegin(); it != regions.constEnd(); ++it) {
-            const RegionSummary &summary = it.value();
-            regionNames.append(it.key());
-            regionAvailability.append(qRound(double(summary.availability) / summary.stations));
-            regionColors.append(QColor("#087cff"));
-        }
+        regionColumn->addWidget(label("Regional Equipment Availability", "mapTitle"));
         auto *regionCard = card();
-        auto *regionChartLayout = new QVBoxLayout(regionCard);
-        regionChartLayout->setContentsMargins(8, 8, 8, 8);
-        regionChartLayout->addWidget(new StationBarChart(
-            regionNames, regionAvailability, 100, "%", regionColors));
+        auto *regionLayout = new QVBoxLayout(regionCard);
+        regionLayout->setContentsMargins(8, 8, 8, 8);
+        auto *regionNote = label(
+            "Exact percentages by region = available equipment / all equipment of the region. A / N under each region are the available / non-available counts; reopen Statistics after changing an equipment state.",
+            "muted");
+        regionNote->setWordWrap(true);
+        regionLayout->addWidget(regionNote);
+        if (!equipmentLoaded) {
+            regionNote->setText(QString("Equipment availability could not be loaded: %1")
+                                    .arg(equipmentLoadError));
+        }
+        QStringList regionNames;
+        QStringList regionEquipmentCounts;
+        QVector<int> regionAvailable;
+        QVector<int> regionUnavailable;
+        auto *regionScroll = new QScrollArea;
+        regionScroll->setWidgetResizable(false);
+        regionScroll->setFrameShape(QFrame::NoFrame);
+        if (equipmentLoaded) {
+            for (auto it = regions.constBegin(); it != regions.constEnd(); ++it) {
+                const RegionSummary &summary = it.value();
+                if (summary.equipmentCount == 0)
+                    continue;
+                // Pourcentage exact : équipements disponibles / équipements de la région.
+                const int availablePercent = qRound(100.0 * summary.available / summary.equipmentCount);
+                regionNames.append(it.key());
+                regionEquipmentCounts.append(
+                    QString("A:%1  N:%2").arg(summary.available).arg(summary.unavailable));
+                regionAvailable.append(availablePercent);
+                regionUnavailable.append(100 - availablePercent);
+            }
+            if (regionNames.isEmpty())
+                regionNote->setText("No equipment is assigned to the stations currently shown.");
+        }
+        auto *regionChart = new RegionalStationAvailabilityChart(
+            regionNames, regionAvailable, regionUnavailable, regionEquipmentCounts);
+        regionChart->setFixedSize(qMax(420, regionNames.size() * 76 + 60), 260);
+        regionScroll->setWidget(regionChart);
+        regionLayout->addWidget(regionScroll, 1);
         regionColumn->addWidget(regionCard, 1);
         columns->addLayout(regionColumn, 2);
         layout->addLayout(columns, 1);
@@ -882,19 +1079,19 @@ private:
 
         if (!oracleMode) {
             databaseStatus->setText("Temporary preview");
-            databaseStatus->setToolTip("Oracle is not connected. Changes in this preview stay in memory only.");
+            databaseStatus->setToolTip("The database is not connected. Changes in this preview stay in memory only.");
             databaseStatus->setStyleSheet(
                 "QLabel { color:#805b00; background:#fff4cc; border-radius:7px; "
                 "padding:5px 9px; font-size:10px; font-weight:700; }");
         } else if (!storageReady) {
-            databaseStatus->setText("Oracle station storage unavailable");
+            databaseStatus->setText("Station storage unavailable");
             databaseStatus->setToolTip(databaseError);
             databaseStatus->setStyleSheet(
                 "QLabel { color:#9f1d1d; background:#fee2e2; border-radius:7px; "
                 "padding:5px 9px; font-size:10px; font-weight:700; }");
         } else {
-            databaseStatus->setText("Oracle connected");
-            databaseStatus->setToolTip("Station records are read from and saved to the Oracle STATION table.");
+            databaseStatus->setText("Database connected");
+            databaseStatus->setToolTip("Station records are read from and saved to the STATION table.");
             databaseStatus->setStyleSheet(
                 "QLabel { color:#166534; background:#dcfce7; border-radius:7px; "
                 "padding:5px 9px; font-size:10px; font-weight:700; }");
@@ -912,7 +1109,7 @@ private:
         QVector<Station> loaded;
         if (!stationModel.afficher(&loaded, error)) {
             storageReady = false;
-            databaseError = error ? *error : QStringLiteral("Could not reload Station records from Oracle.");
+            databaseError = error ? *error : QStringLiteral("Could not reload Station records from the database.");
             stations.clear();
             updateDatabaseStatus();
             return false;
@@ -1183,11 +1380,14 @@ private:
     //   mise à jour ancienne / inconnue ➜ « Confirmer la mise à jour » (DATE_MISE_A_JOUR = maintenant)
     // ---------------------------------------------------------------------------------------
     struct DecisionRow {
-        QString stationId, name, place, reason, recommended, buttonLabel, newStatus;
+        QString stationId, name, place, equipmentSummary, reason, recommended, buttonLabel, newStatus;
     };
 
-    QVector<DecisionRow> buildDecisionRows() const {
+    QVector<DecisionRow> buildDecisionRows() {
         QVector<DecisionRow> rows;
+        QVector<EquipmentStateRecord> equipmentItems;
+        QString equipmentError;
+        const bool equipmentLoaded = loadEquipmentItems(&equipmentItems, &equipmentError);
         const QDateTime now = QDateTime::currentDateTime();
         for (const Station &st : stations) {
             const QDateTime updated = stationUpdateDate(st.lastUpdate);
@@ -1200,6 +1400,48 @@ private:
             row.stationId = st.id;
             row.name = st.name;
             row.place = st.cityRegion.simplified();
+            if (!equipmentLoaded) {
+                row.equipmentSummary = QString::fromUtf8("État des équipements indisponible");
+            } else {
+                int equipmentCount = 0;
+                int availableCount = 0;
+                QStringList unavailableNames;
+                for (const EquipmentStateRecord &equipment : equipmentItems) {
+                    if (equipment.stationId.compare(st.id, Qt::CaseInsensitive) != 0)
+                        continue;
+                    ++equipmentCount;
+                    if (equipment.available) {
+                        ++availableCount;
+                    } else if (unavailableNames.size() < 3) {
+                        QString equipmentName = equipment.type.trimmed();
+                        if (!equipment.model.trimmed().isEmpty())
+                            equipmentName = equipmentName.isEmpty()
+                                                ? equipment.model.trimmed()
+                                                : equipmentName + QStringLiteral(" — ") + equipment.model.trimmed();
+                        if (!equipment.location.trimmed().isEmpty())
+                            equipmentName += QStringLiteral(" — ") + equipment.location.trimmed();
+                        if (equipmentName.isEmpty())
+                            equipmentName = QString::fromUtf8("Équipement sans nom");
+                        if (!unavailableNames.contains(equipmentName, Qt::CaseInsensitive))
+                            unavailableNames.append(equipmentName);
+                    }
+                }
+                const int unavailableCount = equipmentCount - availableCount;
+                if (equipmentCount == 0) {
+                    row.equipmentSummary = QString::fromUtf8("Aucun équipement affecté");
+                } else if (unavailableCount == 0) {
+                    row.equipmentSummary = QString::fromUtf8("%1 équipement(s), tous disponibles")
+                                               .arg(equipmentCount);
+                } else {
+                    QString unavailableList = unavailableNames.join(", ");
+                    if (unavailableCount > unavailableNames.size())
+                        unavailableList += QString::fromUtf8(" + %1").arg(unavailableCount - unavailableNames.size());
+                    row.equipmentSummary = QString::fromUtf8(
+                        "%1 équipement(s) : %2 disponible(s), %3 indisponible(s) (%4)")
+                                               .arg(equipmentCount).arg(availableCount)
+                                               .arg(unavailableCount).arg(unavailableList);
+                }
+            }
             row.recommended = recommendedAction(st);
             if (st.status == "Offline") {
                 row.reason = QString::fromUtf8("En panne / hors ligne");
@@ -1234,7 +1476,7 @@ private:
             return true;
         }
         if (error)
-            *error = QStringLiteral("The station was not found in Oracle. Refresh the list and try again.");
+            *error = QStringLiteral("The station was not found in the database. Refresh the list and try again.");
         return false;
     }
 
@@ -1271,23 +1513,26 @@ private:
         auto *emptyLabel = label(QString::fromUtf8("Aucune station à traiter."), "subtitle");
         layout->addWidget(emptyLabel);
 
-        auto *decisionTable = new QTableWidget(0, 5);
+        // 6 colonnes : Station, Ville / Région, Équipements, Motif, Action recommandée, Décision à appliquer.
+        auto *decisionTable = new QTableWidget(0, 6);
         // Meme habillage que le tableau des stations (voir styles/station.qss).
         decisionTable->setObjectName("stationsTable");
         decisionTable->setHorizontalHeaderLabels({QString::fromUtf8("Station"),
                                                   QString::fromUtf8("Ville / Région"),
+                                                  QString::fromUtf8("Équipements"),
                                                   QString::fromUtf8("Motif"),
                                                   QString::fromUtf8("Action recommandée"),
                                                   QString::fromUtf8("Décision à appliquer")});
         decisionTable->verticalHeader()->hide();
         decisionTable->horizontalHeader()->setFixedHeight(40);
-        for (int column : {0, 1, 2, 4})
+        for (int column : {0, 1, 2, 3, 5})
             decisionTable->horizontalHeader()->setSectionResizeMode(column, QHeaderView::Interactive);
-        decisionTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
-        decisionTable->setColumnWidth(0, 140);
-        decisionTable->setColumnWidth(1, 180);
-        decisionTable->setColumnWidth(2, 190);
-        decisionTable->setColumnWidth(4, 190);
+        decisionTable->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
+        decisionTable->setColumnWidth(0, 125);
+        decisionTable->setColumnWidth(1, 150);
+        decisionTable->setColumnWidth(2, 240);
+        decisionTable->setColumnWidth(3, 150);
+        decisionTable->setColumnWidth(5, 170);
         decisionTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
         decisionTable->setSelectionBehavior(QAbstractItemView::SelectRows);
         decisionTable->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -1321,8 +1566,9 @@ private:
             decisionTable->setRowCount(rows.size());
             for (int r = 0; r < rows.size(); ++r) {
                 const DecisionRow &row = rows[r];
-                const QString values[] = {row.name, row.place, row.reason, row.recommended, row.buttonLabel};
-                for (int c = 0; c < 5; ++c) {
+                const QString values[] = {row.name, row.place, row.equipmentSummary,
+                                          row.reason, row.recommended, row.buttonLabel};
+                for (int c = 0; c < 6; ++c) {
                     auto *item = new QTableWidgetItem(values[c]);
                     item->setTextAlignment(Qt::AlignVCenter | Qt::AlignLeft);
                     item->setToolTip(values[c]);
@@ -1514,7 +1760,7 @@ private:
     void showEquipmentState() {
         if (oracleMode && !storageReady) {
             showMessage(this, QMessageBox::Warning, "Station storage unavailable",
-                        databaseError.isEmpty() ? "The Oracle STATION table is not ready." : databaseError);
+                        databaseError.isEmpty() ? "The STATION table is not ready." : databaseError);
             return;
         }
 
@@ -1674,7 +1920,7 @@ private:
                 }
                 // L'identifiant de l'équipement est conservé pour les boutons d'affectation.
                 equipmentTable->item(r, 1)->setData(Qt::UserRole, row.equipment);
-                equipmentTable->item(r, 1)->setToolTip(QString::fromUtf8("Identifiant : %1").arg(row.equipment));
+                equipmentTable->item(r, 1)->setData(Qt::UserRole + 1, row.available);
                 // Date de dernière mise à jour de l'équipement : rouge si plus ancienne que le seuil.
                 const QDateTime updatedAt = stationUpdateDate(row.lastUpdate);
                 const bool staleEquipment = updatedAt.isValid() &&
@@ -1711,9 +1957,12 @@ private:
             return item ? item->data(Qt::UserRole).toString() : QString();
         };
         auto updateButtons = [&] {
-            const bool hasEquipment = !selectedEquipmentId().isEmpty();
-            markAvailable->setEnabled(hasEquipment);
-            markUnavailable->setEnabled(hasEquipment);
+            const int row = equipmentTable->currentRow();
+            const QTableWidgetItem *item = row >= 0 ? equipmentTable->item(row, 1) : nullptr;
+            const bool hasEquipment = item && !item->data(Qt::UserRole).toString().isEmpty();
+            const bool currentlyAvailable = hasEquipment && item->data(Qt::UserRole + 1).toBool();
+            markAvailable->setEnabled(hasEquipment && !currentlyAvailable);
+            markUnavailable->setEnabled(hasEquipment && currentlyAvailable);
         };
 
         // Relit les équipements (Oracle ou aperçu) et redessine le tableau.
@@ -1764,7 +2013,7 @@ private:
             rulesLayout->setContentsMargins(18, 16, 18, 14);
             rulesLayout->setSpacing(10);
             auto *intro = label(QString::fromUtf8(
-                "Un équipement Disponible passe en « Non disponible » (Offline) dans Oracle s'il remplit "
+                "Un équipement Disponible passe en « Non disponible » (Offline) s'il remplit "
                 "au moins une des règles cochées :"), "subtitle");
             intro->setWordWrap(true);
             rulesLayout->addWidget(intro);
@@ -1839,8 +2088,15 @@ private:
         dialog.exec();
     }
 
+    void showLocalAssignments() {
+        showLocalEquipmentAssignments(this, stations);
+    }
+
+    // cityRegion = "Ville\nRégion" : sans retour à la ligne, il n'y a pas de région (seulement la ville).
     static QString stationRegion(const Station &station) {
-        return station.cityRegion.section('\n', -1).trimmed();
+        if (!station.cityRegion.contains('\n'))
+            return QString();
+        return station.cityRegion.section('\n', 1, 1).trimmed();
     }
 
     static void replaceFilterOptions(QComboBox *combo, const QString &allLabel,
@@ -1873,7 +2129,13 @@ private:
     }
 
     int selectedStationRow(const QString &action) {
-        const int row = table->currentRow();
+        // On lit la ligne réellement sélectionnée (surlignée), et non currentRow() :
+        // après une recherche ou un filtre, la sélection est effacée mais currentRow()
+        // peut encore pointer sur une ligne, et Edit/Delete viseraient alors une autre station.
+        const QModelIndexList selected = table->selectionModel()
+                                             ? table->selectionModel()->selectedRows()
+                                             : QModelIndexList();
+        const int row = selected.isEmpty() ? -1 : selected.first().row();
         if (row < 0 || row >= visibleStationIndices.size()) {
             showMessage(this, QMessageBox::Information, action,
                         "Select a station from the table first.");
@@ -1904,7 +2166,7 @@ private:
             return;
         if (oracleMode && !storageReady) {
             showMessage(this, QMessageBox::Warning, "Station storage unavailable",
-                        databaseError.isEmpty() ? "The Oracle STATION table is not ready." : databaseError);
+                        databaseError.isEmpty() ? "The STATION table is not ready." : databaseError);
             return;
         }
 
@@ -1929,7 +2191,7 @@ private:
         if (editing)
             id->setText(stations[row].id);
         else if (oracleMode)
-            id->setPlaceholderText(QString::fromUtf8("Généré automatiquement par Oracle"));
+            id->setPlaceholderText(QString::fromUtf8("Généré automatiquement"));
         else
             id->setText(generateStationId());
 
@@ -1950,6 +2212,7 @@ private:
             region->addItem(entry.first, entry.first);
         city->setEditable(true);
         city->setInsertPolicy(QComboBox::NoInsert);
+        city->lineEdit()->setMaxLength(100); // VILLE VARCHAR2(100)
         city->setValidator(new QRegularExpressionValidator(
             QRegularExpression(QStringLiteral("[\\p{L} '.\\-]*")), city));
         city->lineEdit()->setPlaceholderText(QString::fromUtf8("Choisir ou saisir une ville (lettres uniquement)"));
@@ -1993,7 +2256,7 @@ private:
             status->setCurrentText(station.status);
         }
 
-        form->addRow("Station ID (auto):", id);
+        id->hide(); // l'identifiant technique n'est jamais affiché
         form->addRow("Name:", name);
         form->addRow("Station Type:", type);
         form->addRow("City:", city);
@@ -2002,7 +2265,7 @@ private:
             // Schema approuve : ces deux valeurs ne sont pas des colonnes de STATION, elles sont calculees.
             equipmentCount->setEnabled(false);
             availability->setEnabled(false);
-            const QString derived = "Calculated by Oracle from the equipment linked to this station (GERER, SUIVRE).";
+            const QString derived = "Calculated from the equipment linked to this station.";
             equipmentCount->setToolTip(derived);
             availability->setToolTip(derived);
         }
@@ -2060,10 +2323,9 @@ private:
             }
             for (int index = 0; !cleanId.isEmpty() && index < stations.size(); ++index) {
                 if (index != row && stations[index].id.compare(cleanId, Qt::CaseInsensitive) == 0) {
-                    showMessage(&dialog, QMessageBox::Warning, QString::fromUtf8("Identifiant déjà utilisé"),
-                                QString::fromUtf8("Vous avez inséré le même identifiant : une station porte "
-                                                  "déjà l'identifiant « %1 ». Fermez puis rouvrez le "
-                                                  "formulaire pour obtenir un nouvel identifiant.").arg(cleanId));
+                    showMessage(&dialog, QMessageBox::Warning, QString::fromUtf8("Station déjà existante"),
+                                QString::fromUtf8("Cette station existe déjà. Fermez puis rouvrez le "
+                                                  "formulaire pour recommencer."));
                     return;
                 }
             }
@@ -2109,7 +2371,7 @@ private:
                 refreshFilterOptions();
                 refreshTable();
                 showMessage(this, QMessageBox::Warning, "Saved, but refresh failed",
-                            "Oracle accepted the change, but the station list could not be reloaded.\n\n" + error);
+                            "The database accepted the change, but the station list could not be reloaded.\n\n" + error);
                 return;
             }
         } else if (editing) {
@@ -2148,7 +2410,7 @@ private:
             return;
         if (oracleMode && !storageReady) {
             showMessage(this, QMessageBox::Warning, "Station storage unavailable",
-                        databaseError.isEmpty() ? "The Oracle STATION table is not ready." : databaseError);
+                        databaseError.isEmpty() ? "The STATION table is not ready." : databaseError);
             return;
         }
 
@@ -2156,6 +2418,16 @@ private:
         confirmation.setIcon(QMessageBox::Question);
         confirmation.setWindowTitle("Delete Station");
         confirmation.setText(QString("Delete station “%1”?").arg(stations[row].name));
+        if (oracleMode) {
+            int managers = 0;
+            QString countError;
+            if (stationModel.nombreGestionnaires(stations[row].id, &managers, &countError) && managers > 0) {
+                confirmation.setInformativeText(QString::fromUtf8(
+                    "Cette station est gérée par %1 membre(s) du personnel. Leurs affectations à cette "
+                    "station (table GERER) seront supprimées aussi. Le personnel lui-même n'est pas supprimé.")
+                        .arg(managers));
+            }
+        }
         auto *cancelButton = confirmation.addButton(QString::fromUtf8("×  Cancel"), QMessageBox::RejectRole);
         auto *deleteButton = confirmation.addButton(QString::fromUtf8("×  Delete"), QMessageBox::DestructiveRole);
         confirmation.setDefaultButton(cancelButton);
@@ -2176,7 +2448,7 @@ private:
                 refreshFilterOptions();
                 refreshTable();
                 showMessage(this, QMessageBox::Warning, "Deleted, but refresh failed",
-                            "Oracle accepted the deletion, but the station list could not be reloaded.\n\n" + error);
+                            "The database accepted the deletion, but the station list could not be reloaded.\n\n" + error);
                 return;
             }
         } else {

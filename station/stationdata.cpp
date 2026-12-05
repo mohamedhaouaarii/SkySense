@@ -20,7 +20,7 @@ QSqlDatabase database(QString *error)
     Connection &connection = Connection::createInstance();
     if (!connection.isConnected()) {
         if (error)
-            *error = QStringLiteral("Oracle is not connected. Connect through the SKYSENSE ODBC data source first.");
+            *error = QStringLiteral("The database is not connected. Connect through the SKYSENSE ODBC data source first.");
         return {};
     }
     return connection.database();
@@ -39,10 +39,10 @@ QVariant nullableString(const QString &value)
         : QVariant(value.trimmed());
 }
 
-void bindRecord(QSqlQuery &query, const StationRecord &record)
+// Colonnes modifiables de STATION (l'identifiant n'est jamais envoye : il est genere par Oracle).
+void bindStationFields(QSqlQuery &query, const StationRecord &record)
 {
     const QStringList location = record.cityRegion.split('\n');
-    query.bindValue(QStringLiteral(":id"), record.id.trimmed().toUpper());
     query.bindValue(QStringLiteral(":name"), record.name.trimmed());
     query.bindValue(QStringLiteral(":type"), nullableString(record.type));
     query.bindValue(QStringLiteral(":city"), nullableString(location.value(0)));
@@ -84,7 +84,7 @@ bool StationModel::ensureSchema(QString *error) const
         if (!query.exec(sql)) {
             if (error) {
                 *error = QStringLiteral(
-                    "The Oracle schema is incomplete (STATION, GERER or EQUIPEMENT). "
+                    "The database schema is incomplete (STATION, GERER or EQUIPEMENT). "
                     "Run database/skysense_schema_profa.sql as the SKYSENSE user, then restart.\n\n%1")
                              .arg(query.lastError().text());
             }
@@ -230,7 +230,7 @@ bool StationModel::changerStatutStation(const QString &stationId, const QString 
     }
     if (query.numRowsAffected() == 0) {
         if (error)
-            *error = QStringLiteral("The station was not found in Oracle. Refresh the list and try again.");
+            *error = QStringLiteral("The station was not found in the database. Refresh the list and try again.");
         return false;
     }
     if (error)
@@ -342,12 +342,7 @@ bool StationModel::ajouter(const StationRecord &record, QString *error, QString 
         setQueryError(error, query);
         return false;
     }
-    const QStringList location = record.cityRegion.split('\n');
-    query.bindValue(QStringLiteral(":name"), record.name.trimmed());
-    query.bindValue(QStringLiteral(":type"), nullableString(record.type));
-    query.bindValue(QStringLiteral(":city"), nullableString(location.value(0)));
-    query.bindValue(QStringLiteral(":region"), nullableString(location.value(1)));
-    query.bindValue(QStringLiteral(":status"), record.status.trimmed());
+    bindStationFields(query, record);
     if (!query.exec()) {
         setQueryError(error, query);
         return false;
@@ -374,27 +369,17 @@ bool StationModel::modifier(const StationRecord &record, const QString &original
     if (!db.isValid() || !db.isOpen())
         return false;
 
-    if (record.id.trimmed().compare(originalId.trimmed(), Qt::CaseInsensitive) != 0) {
-        int links = 0;
-        if (!managedCount(db, originalId, &links, error))
-            return false;
-        if (links > 0) {
-            if (error)
-                *error = QStringLiteral("This station is managed by staff members (GERER). "
-                                        "Its ID cannot change while those links exist.");
-            return false;
-        }
-    }
-
+    // L'identifiant est genere par Oracle et n'est jamais modifiable : la cle primaire
+    // (referencee par GERER) n'est donc pas mise a jour, seules les autres colonnes le sont.
     QSqlQuery query(db);
     if (!query.prepare(QStringLiteral(
-            "UPDATE STATION SET ID_STATION=:id, NOM_STATION=:name, TYPE_STATION=:type, "
+            "UPDATE STATION SET NOM_STATION=:name, TYPE_STATION=:type, "
             "VILLE=:city, REGION=:region, STATUT=:status, DATE_MISE_A_JOUR=SYSTIMESTAMP "
             "WHERE ID_STATION=:originalId"))) {
         setQueryError(error, query);
         return false;
     }
-    bindRecord(query, record);
+    bindStationFields(query, record);
     query.bindValue(QStringLiteral(":originalId"), originalId.trimmed());
     if (!query.exec()) {
         setQueryError(error, query);
@@ -402,7 +387,7 @@ bool StationModel::modifier(const StationRecord &record, const QString &original
     }
     if (query.numRowsAffected() == 0) {
         if (error)
-            *error = QStringLiteral("The station was not found in Oracle. Refresh the list and try again.");
+            *error = QStringLiteral("The station was not found in the database. Refresh the list and try again.");
         return false;
     }
     if (error)
@@ -410,35 +395,64 @@ bool StationModel::modifier(const StationRecord &record, const QString &original
     return true;
 }
 
-bool StationModel::supprimer(const QString &stationId, QString *error) const
+bool StationModel::nombreGestionnaires(const QString &stationId, int *count, QString *error) const
 {
+    if (count)
+        *count = 0;
     const QSqlDatabase db = database(error);
     if (!db.isValid() || !db.isOpen())
         return false;
-
     int links = 0;
     if (!managedCount(db, stationId, &links, error))
         return false;
-    if (links > 0) {
-        if (error)
-            *error = QStringLiteral("This station is still managed by %1 staff member(s) (GERER). "
-                                    "Remove those links first, then delete the station.").arg(links);
+    if (count)
+        *count = links;
+    if (error)
+        error->clear();
+    return true;
+}
+
+bool StationModel::supprimer(const QString &stationId, QString *error) const
+{
+    QSqlDatabase db = database(error);
+    if (!db.isValid() || !db.isOpen())
         return false;
-    }
+
+    // GERER reference STATION (FK_GERER_STATION) : on supprime d'abord les lignes d'association
+    // GERER de cette station, puis la station, dans une seule transaction.
+    // Le personnel lui-meme n'est jamais supprime.
+    const bool inTransaction = db.transaction();
+    auto fail = [&](const QSqlQuery &query) {
+        setQueryError(error, query);
+        if (inTransaction)
+            db.rollback();
+        return false;
+    };
+
+    QSqlQuery links(db);
+    if (!links.prepare(QStringLiteral("DELETE FROM GERER WHERE ID_STATION=:id")))
+        return fail(links);
+    links.bindValue(QStringLiteral(":id"), stationId.trimmed());
+    if (!links.exec())
+        return fail(links);
 
     QSqlQuery query(db);
-    if (!query.prepare(QStringLiteral("DELETE FROM STATION WHERE ID_STATION=:id"))) {
-        setQueryError(error, query);
-        return false;
-    }
+    if (!query.prepare(QStringLiteral("DELETE FROM STATION WHERE ID_STATION=:id")))
+        return fail(query);
     query.bindValue(QStringLiteral(":id"), stationId.trimmed());
-    if (!query.exec()) {
-        setQueryError(error, query);
+    if (!query.exec())
+        return fail(query);
+    if (query.numRowsAffected() == 0) {
+        if (inTransaction)
+            db.rollback();
+        if (error)
+            *error = QStringLiteral("The station was not found in the database. Refresh the list and try again.");
         return false;
     }
-    if (query.numRowsAffected() == 0) {
+    if (inTransaction && !db.commit()) {
         if (error)
-            *error = QStringLiteral("The station was not found in Oracle. Refresh the list and try again.");
+            *error = db.lastError().text();
+        db.rollback();
         return false;
     }
     if (error)
