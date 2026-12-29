@@ -1,45 +1,7 @@
-# Qt Creator project view for the selected SkySense modules.
-# This source subset is for browsing; the complete application needs other modules.
+# Qt Creator source browser project for the selected modules.
+# This project is for opening and browsing the files; it does not build the full app.
 TEMPLATE = aux
 CONFIG += c++17
-QT += core gui widgets sql network printsupport serialport
-
-INCLUDEPATH += commun fenetre dashboard equipement service
-
-SOURCES += \
-    commun/apptheme.cpp \
-    commun/clicksound.cpp \
-    commun/connection.cpp \
-    dashboard/dashboarddata.cpp \
-    dashboard/dashboardui.cpp \
-    dashboard/weatherdata.cpp \
-    equipement/equipement.cpp \
-    equipement/equipmentdata.cpp \
-    equipement/equipmentreport.cpp \
-    equipement/equipmentui.cpp \
-    fenetre/sidebar.cpp \
-    fenetre/skysensewindow.cpp \
-    service/servicemodel.cpp \
-    service/serviceui.cpp
-
-HEADERS += \
-    commun/appsession.h \
-    commun/apptheme.h \
-    commun/clicksound.h \
-    commun/connection.h \
-    dashboard/dashboarddata.h \
-    dashboard/dashboardui.h \
-    dashboard/weatherdata.h \
-    equipement/equipement.h \
-    equipement/equipmentdata.h \
-    equipement/equipmentui.h \
-    fenetre/loginatmosphere.h \
-    fenetre/sidebar.h \
-    fenetre/skysensewindow.h \
-    service/servicemodel.h \
-    service/serviceui.h
-
-FORMS += fenetre/skysensewindow.ui
 
 DISTFILES += \
     assets/backgrounds/login_background.jpg \
@@ -50,6 +12,36 @@ DISTFILES += \
     assets/logo/skysense_logo_login_hd.png \
     assets/sounds/button_click.wav \
     assets/sounds/ui_click.wav \
+    commun/appsession.h \
+    commun/apptheme.cpp \
+    commun/apptheme.h \
+    commun/clicksound.cpp \
+    commun/clicksound.h \
+    commun/connection.cpp \
+    commun/connection.h \
+    dashboard/dashboarddata.cpp \
+    dashboard/dashboarddata.h \
+    dashboard/dashboardui.cpp \
+    dashboard/dashboardui.h \
+    dashboard/weatherdata.cpp \
+    dashboard/weatherdata.h \
+    equipement/equipement.cpp \
+    equipement/equipement.h \
+    equipement/equipmentdata.cpp \
+    equipement/equipmentdata.h \
+    equipement/equipmentreport.cpp \
+    equipement/equipmentui.cpp \
+    equipement/equipmentui.h \
+    fenetre/loginatmosphere.h \
+    fenetre/sidebar.cpp \
+    fenetre/sidebar.h \
+    fenetre/skysensewindow.cpp \
+    fenetre/skysensewindow.h \
+    fenetre/skysensewindow.ui \
+    service/servicemodel.cpp \
+    service/servicemodel.h \
+    service/serviceui.cpp \
+    service/serviceui.h \
     styles/equipment.qss \
     styles/services.qss \
     styles/skysense.qss
