@@ -1,4 +1,5 @@
 #include "weatherdata.h"
+#include "stationlink.h"
 
 #include "connection.h"
 
@@ -36,11 +37,11 @@ bool WeatherData::syncSensorStatus(QString *error)
     // The last committed sample is shared across clients. Never change maintenance
     // records or devices outside the three tagged inputs at Station Ariana.
     QSqlQuery query(db);
-    if (!query.exec(QStringLiteral(R"SQL(
+    const QString sql=QStringLiteral(R"SQL(
 MERGE INTO EQUIPEMENT target
 USING (
  SELECT e.IDENTIFIANT_EQUIPEMENT AS device_id,
-   CASE WHEN r.DATE_RELEVE < LOCALTIMESTAMP - INTERVAL '6' SECOND THEN 'Offline'
+   CASE WHEN %1=1 OR r.DATE_RELEVE < LOCALTIMESTAMP - INTERVAL '6' SECOND THEN 'Offline'
         WHEN e.NUMERO_SERIE='AR-DHT11' AND (r.TEMPERATURE_C IS NULL OR r.HUMIDITE_PCT IS NULL) THEN 'Offline'
         WHEN e.NUMERO_SERIE='AR-MH-RD' AND NVL(r.PLUIE,'NA') NOT IN ('OUI','NON') THEN 'Offline'
         WHEN e.NUMERO_SERIE='AR-RPM' AND r.VITESSE_RPM IS NULL THEN 'Offline'
@@ -56,7 +57,8 @@ USING (
 ) src ON (target.IDENTIFIANT_EQUIPEMENT=src.device_id)
 WHEN MATCHED THEN UPDATE SET target.STATUT=src.new_state,target.DATE_DERNIERE_MAJ=LOCALTIMESTAMP
 WHERE target.STATUT IN ('Online','Offline') AND target.STATUT<>src.new_state
-)SQL"))) {
+)SQL").arg(StationLink::recentlyUnplugged()?1:0);
+    if (!query.exec(sql)) {
         queryError(error,query);
         return false;
     }

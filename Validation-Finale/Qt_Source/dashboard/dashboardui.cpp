@@ -354,7 +354,8 @@ public:
             if(error==QSerialPort::ResourceError || error==QSerialPort::DeviceNotFoundError ||
                error==QSerialPort::ReadError) {
                 linkLost=true;
-                StationLink::disconnectSensor();
+                notifyUsbLoss();
+                QTimer::singleShot(0,this,[this]{ if(linkLost) checkLink(); });
             }
             status->setText("Station connection error: " + serial->errorString());
         });
@@ -368,8 +369,17 @@ public:
             setRequested(true);
         }
         auto *watch=new QTimer(this);
-        connect(watch,&QTimer::timeout,this,[this]{ checkLink(); lcdState->setText(lcd.tick()); });
+        connect(watch,&QTimer::timeout,this,[this]{
+            if(!serial->isOpen() || usbId.isEmpty() || linkLost) checkLink();
+            lcdState->setText(lcd.tick());
+        });
         watch->start(1000);
+        // Some USB drivers remove the port without reporting a serial error.
+        auto *presence=new QTimer(this);
+        connect(presence,&QTimer::timeout,this,[this]{
+            if(requested && serial->isOpen() && !usbId.isEmpty() && !linkLost) checkLink();
+        });
+        presence->start(250);
     }
 
     ~WeatherPanel() override {
@@ -487,7 +497,7 @@ private:
             status->setText("Measurement history unavailable. " + error);
             return;
         }
-        const bool waiting=requested && !serial->isOpen();
+        const bool waiting=requested && (!serial->isOpen() || (StationLink::recentlyUnplugged() && selectedStation()==StationLink::arianaId()));
         if(!stopped && !waiting && !linkLost && !rows.isEmpty() && rows.first().fresh) {
             const auto &saved=rows.first();
             showReading(saved);
@@ -537,6 +547,14 @@ private:
         connectButton->setText(on?"Disconnect":"Connect station");
     }
 
+    void notifyUsbLoss() {
+        if(!requested || !AppSession::active() || !StationLink::markUsbLost()) return;
+        lcd.reset();
+        lcd.send();
+        for(auto *tile:{temperatureValue,humidityValue,rainValue,speedValue}) tile->setText("—");
+        emit Monitoring::updates()->stationDisconnected();
+    }
+
     void closeLink() {
         StationLink::disconnectSensor();
         lcd.reset();
@@ -568,7 +586,10 @@ private:
             if(!port.isEmpty()) { port.clear(); break; }
             port=info.portName();
         }
-        if(port.isEmpty() || linkLost) silenceRetried=false;
+        if(port.isEmpty() || linkLost) {
+            notifyUsbLoss();
+            silenceRetried=false;
+        }
         if(serial->isOpen() && (linkLost || port!=serial->portName())) closeLink();
         if(serial->isOpen() && !silenceRetried && lastFrame.isValid() && lastFrame.elapsed()>12000) {
             silenceRetried=true;
@@ -588,6 +609,7 @@ private:
 
     void toggleConnection() {
         if (requested) {
+            notifyUsbLoss();
             setRequested(false);
             closeLink();
             loadHistory();
@@ -852,7 +874,8 @@ DashboardPage::DashboardPage(std::function<void(const QString &)> navigate,QWidg
             return;
         }
         // Give the Uno one timeout window to boot before recording incidents.
-        const bool monitoringReady=warmup.elapsed()<7000 || Monitoring::tick(&error);
+        const bool urgent=StationLink::recentlyUnplugged();
+        const bool monitoringReady=(!urgent && warmup.elapsed()<7000) || Monitoring::tick(&error);
         emit Monitoring::updates()->synchronized();
         if (isVisible() && !QApplication::activeModalWidget()) {
             content->weatherPanel->refreshMeasurements();
@@ -865,6 +888,9 @@ DashboardPage::DashboardPage(std::function<void(const QString &)> navigate,QWidg
         }
     };
     connect(liveRefresh, &QTimer::timeout, this, synchronize);
+    connect(Monitoring::updates(), &Monitoring::Updates::stationDisconnected, this, [liveRefresh]{
+        liveRefresh->start(0);
+    });
     connect(Monitoring::updates(), &Monitoring::Updates::readingSaved, this, [liveRefresh] {
         // Coalesce serial bursts and resume the watchdog after the immediate update.
         liveRefresh->start(0);

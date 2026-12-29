@@ -1,5 +1,7 @@
 #pragma once
 #include "connection.h"
+#include "stationlink.h"
+#include "monitoring.h"
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QShowEvent>
@@ -37,6 +39,9 @@ public:
             line->addWidget(box,1);
         }
         render({Waiting,Waiting,Waiting});
+        connect(Monitoring::updates(),&Monitoring::Updates::synchronized,this,[this]{
+            if(isVisible() && (StationLink::recentlyUnplugged() || showingLoss)) refresh();
+        });
         timer.setInterval(1000);
         connect(&timer,&QTimer::timeout,this,[this]{ refresh(); });
     }
@@ -52,8 +57,11 @@ protected:
     }
 private:
     QTimer timer;
+    bool showingLoss=false;
     std::array<QLabel*,3> boxes{};
     void refresh() {
+        showingLoss=StationLink::recentlyUnplugged();
+        if(showingLoss){render({Stale,Stale,Stale});return;}
         auto db=Connection::createInstance().database();
         if(!db.isOpen()) { render({Unavailable,Unavailable,Unavailable}); return; }
         QSqlQuery q(db);
@@ -77,7 +85,7 @@ private:
         const QStringList labels{"Online","Offline","No signal","0 RPM","DB unavailable","No readings"};
         const QStringList notes{"Valid reading received. This does not verify calibration.",
             "Missing or invalid measurement in the latest station reading.",
-            "No saved station reading for over 6 seconds. Check the connection and Oracle.",
+            "Station disconnected or readings interrupted. Check the connection and Oracle.",
             "No pulses. Rotate the sensor to check it. A stopped rotor can be normal.",
             "Cannot read the station history from Oracle.","No measurements recorded for Station Ariana."};
         for(int i=0;i<3;++i) {

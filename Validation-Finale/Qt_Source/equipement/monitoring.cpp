@@ -1,4 +1,5 @@
 #include "monitoring.h"
+#include "stationlink.h"
 #include "clicksound.h"
 #include "appsession.h"
 #include "connection.h"
@@ -29,7 +30,22 @@ static QString monitorStyle(){
 }
 bool tick(QString *error) {
     QSqlQuery q(db());
-    if(q.exec("BEGIN SUIVI_TICK; END;")) return true;
+    // The procedure infers loss from sample age. On a USB event the last sample
+    // may still be fresh. Only classify new incidents from this tick.
+    if(StationLink::pendingLoss && StationLink::recentlyUnplugged()){
+        if(q.exec(R"SQL(
+DECLARE
+    before_tick NUMBER;
+BEGIN
+    SELECT NVL(MAX(ID_INTERVALLE),0) INTO before_tick FROM SUIVI_EQUIPEMENT;
+    SUIVI_TICK;
+    UPDATE SUIVI_EQUIPEMENT SET MOTIF='Communication lost'
+      WHERE ID_INTERVALLE>before_tick AND DATE_FIN IS NULL AND ETAT='Offline'
+        AND MOTIF='Reading error' AND UPPER(TRIM(NOM_STATION))='STATION ARIANA'
+        AND NUMERO_SERIE IN ('AR-DHT11','AR-MH-RD','AR-RPM');
+END;
+)SQL")) {StationLink::pendingLoss=false;return true;}
+    } else if(q.exec("BEGIN SUIVI_TICK; END;")) return true;
     *error=q.lastError().text();
     return false;
 }
@@ -49,6 +65,9 @@ Diagnostic::Diagnostic(QWidget *parent):QWidget(parent) {
     advice->setTextFormat(Qt::PlainText);
     advice->setWordWrap(true);
     box->addWidget(advice);
+    connect(updates(),&Updates::synchronized,this,[this]{
+        if(isVisible() && StationLink::recentlyUnplugged()) refresh();
+    });
     timer=new QTimer(this);
     connect(timer,&QTimer::timeout,this,[this]{if(isVisible()) refresh();});
     connect(log,&QPushButton::clicked,this,[this]{history(this,tag);});
@@ -79,7 +98,7 @@ void Diagnostic::refresh(){
     }
     if(!q.next()){showResult("No measurements","Check the station connection.");return;}
     const QString age=QString("Last reading %1 s ago. ").arg(qMax(0,q.value(0).toInt()));
-    if(q.value(5).toInt()){
+    if(StationLink::recentlyUnplugged() || q.value(5).toInt()){
         showResult("Communication lost",age+"Check the station connection and power supply.","#ad243b");return;
     }
     double t=q.value(1).toDouble(),h=q.value(2).toDouble(),rpm=q.value(4).toDouble();
@@ -348,19 +367,23 @@ class AlertBell final:public QPushButton {
         recent=next;badge();
         if(recent.isEmpty())return;
         const auto &event=recent.first();
-        if(!first && event.id>notified && event.id>seen){
-            message->setText(event.heading()+"\n"+event.detail());
-            message->setStyleSheet(QString("color:%1;font:600 13px 'Segoe UI';background:transparent;").arg(event.recovery?"#066348":"#a32037"));
-            more->setProperty("tag",event.tag);
-            more->setText(event.tag.isEmpty() ? "View history" : "View details");
+        const bool alreadyAnnounced=StationLink::recentlyUnplugged() && !event.recovery
+            && event.reason=="Communication lost" && event.station.trimmed().compare("Station Ariana",Qt::CaseInsensitive)==0;
+        if(!first && !alreadyAnnounced && event.id>notified && event.id>seen)
+            pop(event.heading()+"\n"+event.detail(),event.tag,event.recovery);
+        notified=event.id;
+    }
+    void pop(const QString &text,const QString &tag,bool recovery){
+            message->setText(text);
+            message->setStyleSheet(QString("color:%1;font:600 13px 'Segoe UI';background:transparent;").arg(recovery?"#066348":"#a32037"));
+            more->setProperty("tag",tag);
+            more->setText(tag.isEmpty() ? "View history" : "View details");
             toast->setFixedWidth(qMin(490,host->width()-24));
             toast->adjustSize();toast->move(host->width()-toast->width()-14,72);
             toast->raise();toast->show();hideTimer.start(8500);
-            auto &tone=event.recovery?recoveryTone:failureTone;
+            auto &tone=recovery?recoveryTone:failureTone;
             if(tone.status()==ClickSound::Error) QApplication::beep();
             else tone.play();
-        }
-        notified=event.id;
     }
 public:
     AlertBell(QWidget *parent,QWidget *workspace,std::function<void(QString)> navigate):
@@ -382,6 +405,9 @@ public:
         auto *dismiss=new QPushButton("Dismiss");actions->addWidget(dismiss);
         more=new QPushButton("View details");actions->addWidget(more);v->addLayout(actions);
         hide();toast->hide();hideTimer.setSingleShot(true);
+        connect(updates(),&Updates::stationDisconnected,this,[this]{
+            if(allowed()) pop("Station Ariana offline\nSensor connection lost",QString(),false);
+        });
         connect(&hideTimer,&QTimer::timeout,toast,&QWidget::hide);
         connect(dismiss,&QPushButton::clicked,toast,&QWidget::hide);
         connect(more,&QPushButton::clicked,this,[this]{

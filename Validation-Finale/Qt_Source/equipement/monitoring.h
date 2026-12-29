@@ -9,6 +9,7 @@ class Updates final : public QObject {
     Q_OBJECT
 signals:
     void readingSaved();
+    void stationDisconnected();
     void synchronized();
     void inventoryRequested(QString status, QString id);
 };
