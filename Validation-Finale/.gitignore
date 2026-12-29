@@ -1,0 +1,5 @@
+Application/*
+!Application/weather-usb.ini.example
+*.hex
+*.pro.user*
+.qtcreator/
