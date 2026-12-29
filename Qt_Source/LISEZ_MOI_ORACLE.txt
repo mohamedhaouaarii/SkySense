@@ -1,0 +1,40 @@
+SKYSENSE — version integree du 06/12/2026
+=========================================
+
+Demarrage
+---------
+Lancer Application_Executable\SkySense_Final.exe. L'application utilise la source
+ODBC 64 bits SKYSENSE du PC et demande le mot de passe Oracle au lancement.
+Le mot de passe Oracle est distinct du mot de passe de connexion a SkySense.
+Aucun mot de passe n'est inclus dans ce dossier.
+
+Base Oracle
+-----------
+La base existante SKYSENSE / Oracle XE est conservee. Les huit tables sont
+conservees; aucune table, colonne, cle ou contrainte n'a ete creee, supprimee
+ou modifiee pendant cette preparation.
+
+Les donnees de test ont ete videes dans les tables STATION, EQUIPEMENT,
+GERER, MAINTENANCE, SERVICE, AFFECTER et REALISER. PERSONNEL ne contient plus
+que le compte administrateur existant admin@skysense.com; son compte et son
+mot de passe applicatif ont ete preserves. Les donnees reelles pourront etre
+ajoutees ensuite depuis l'application.
+
+Limites du schema actuel
+------------------------
+La table MAINTENANCE ne contient pas de colonne reliant une intervention a un
+equipement ou a une station. La page garde le formulaire, mais ces deux liens
+sont desactives pour eviter d'afficher une association qui ne serait pas
+enregistree. Le technicien est enregistre dans REALISER. La page Services
+desactive aussi l'association a une station et la checklist, absentes des
+tables actuelles. Les autres champs disponibles sont persistants dans Oracle.
+
+Les scripts SQL d'exemple et de migration conserves dans database/ sont des
+fichiers de reference d'anciennes versions. Ne pas les executer sur la base
+actuelle: l'application ne demande aucun ajout de table ou de colonne.
+
+Build
+-----
+Sources Qt: Application_Qt_Source\SkySense.pro
+Executable livre: Application_Executable\SkySense_Final.exe
+Build Release Qt 6.7.3 / MinGW verifie le 06/12/2026.
