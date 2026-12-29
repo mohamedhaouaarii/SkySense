@@ -317,9 +317,9 @@ public:
         brandGlow->setBlurRadius(20); brandGlow->setOffset(0,2); brandGlow->setColor(QColor(25,150,255,105));
         brand->setGraphicsEffect(brandGlow);
         column->addWidget(brand); column->addSpacing(15);
-        const QStringList names{"Dashboard","Stations","Equipment","Maintenance","Staff","Services"};
+        const QStringList names{"Dashboard","Stations","Equipment","Maintenance","Services"};
         navigationNames=names;
-        const QStringList icons{"home","pin","equipment","tool","people","grid"};
+        const QStringList icons{"home","pin","equipment","tool","grid"};
         for(int i=0;i<names.size();++i) {
             auto *nav=button(names[i],icons[i]); nav->setProperty("nav",true); nav->setProperty("active",names[i]==initialSection);
             nav->setIcon(icon(icons[i],QColor("#e4f3ff"))); nav->setIconSize(QSize(25,25)); nav->setFixedHeight(50); column->addWidget(nav);
@@ -572,7 +572,7 @@ enum class PdfAudience { General, Staff, Maintenance, Stations };
 QString audienceName(PdfAudience a)
 {
     switch(a) {
-    case PdfAudience::Staff: return "Staff management";
+    case PdfAudience::Staff: return "Staff assignments";
     case PdfAudience::Maintenance: return "Maintenance management";
     case PdfAudience::Stations: return "Stations management";
     default: return "Services management";
@@ -1817,7 +1817,7 @@ public:
             {
                 QVector<int> ids=existing->personnelIds;
                 if(ids.isEmpty() && existing->personnelId>0) ids.append(existing->personnelId);
-                // staff are matched by NAME (ids of older services may not match the Staff page)
+                // Assignees are matched by name when older service IDs no longer resolve.
                 if(!existing->assigneeList().isEmpty()) assigneeCombo->setCheckedNames(existing->assigneeList());
                 else assigneeCombo->setCheckedIds(ids);
             }

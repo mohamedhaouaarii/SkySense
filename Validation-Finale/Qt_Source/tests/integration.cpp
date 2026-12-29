@@ -2,9 +2,6 @@
 #include "connection.h"
 #include "appsession.h"
 #include "apptheme.h"
-#include "staffaccounts.h"
-#include "personnel.h"
-#include "planningpersonnel.h"
 #include "stationdata.h"
 #include "dashboarddata.h"
 #include "equipement.h"
@@ -52,17 +49,6 @@ private slots:
         QVERIFY2(ServiceModel().loadAll(services,&error),qPrintable(error));QVERIFY(services.size()>=6);
         QVector<Intervention> jobs;
         QVERIFY2(MaintenanceModel().loadAll(jobs,&error),qPrintable(error));QVERIFY(jobs.size()>=5);
-        Personnel personnel;std::unique_ptr<QSqlQueryModel> rows(personnel.afficher());
-        QVERIFY2(rows && rows->rowCount()>=13,qPrintable(personnel.derniereErreur()));
-        // The same individual is referenced by a numeric department ID and by the original Staff ID.
-        QSqlQuery q;QVERIFY(q.exec("SELECT p.STAFF_KEY FROM PERSONNEL p JOIN EQUIPEMENT e ON p.ID_PERSONNEL=e.ID_PERSONNEL WHERE e.IDENTIFIANT_EQUIPEMENT='EQP-001'"));
-        QVERIFY(q.next());QCOMPARE(q.value(0).toString(),QString("STF-2025-012"));
-        PlanningPersonnel::Bilan result;QDate serviceDay(2026,10,21);
-        QVERIFY2(PlanningPersonnel::analyser("MER-002",serviceDay,serviceDay,result,error),qPrintable(error));
-        QVERIFY(result.affectations.join(" ").contains("Sensor Calibration"));
-        QDate maintenanceDay(2026,10,29);
-        QVERIFY2(PlanningPersonnel::analyser("MER-002",maintenanceDay,maintenanceDay,result,error),qPrintable(error));
-        QVERIFY(result.affectations.join(" ").contains("Anemometer inspection"));
     }
     void departmentWrites() {
         QString error;
@@ -94,25 +80,11 @@ private slots:
         job.title+=" updated";QVERIFY2(maintenance.update(job,&error),qPrintable(error));
         QVERIFY2(maintenance.remove(job,&error),qPrintable(error));maintenanceCleanup.dismiss();
     }
-    void staffAndLogin() {
+    void accountSignIn() {
         QVERIFY2(!adminPassword().isEmpty(), "Set SKYSENSE_TEST_ADMIN_PASSWORD before running the login test.");
-        QVERIFY(QSqlDatabase::database().transaction());
         QString error;QVERIFY2(AppSession::signIn(adminEmail(),adminPassword(),error),qPrintable(error));
-        const QString token=QUuid::createUuid().toString(QUuid::Id128);
-        Personnel member({},{},"Integration","Test",token+"@example.com",{},"Meteorologist","Active",QDate::currentDate());
-        QVERIFY2(member.ajouter(),qPrintable(member.derniereErreur()));
-        bool numeric=false;member.getId().toLongLong(&numeric);QVERIFY(numeric);
-        member.setTelephone("12345678");QVERIFY2(member.modifier(),qPrintable(member.derniereErreur()));
-        QVERIFY2(StaffAccounts::save(member.getId(),{},member.getEmail(),"Staff",token,error),qPrintable(error));
-        StaffAccounts::Account saved;QVERIFY(StaffAccounts::forMember(member.getId(),saved,error));
-        QVERIFY(StaffAccounts::save(member.getId(),saved,member.getEmail(),"Equipment",{},error));
-        QVERIFY2(AppSession::signIn(member.getEmail(),token,error),qPrintable(error));
-        QVERIFY(AppSession::canOpen("Dashboard") && AppSession::canOpen("Equipment"));QVERIFY(!AppSession::canOpen("Staff"));
-        QVERIFY(!StaffAccounts::remove(member.getId(),saved,error));
-        member.setStatut("Inactive");QVERIFY(member.modifier());QVERIFY(!AppSession::signIn(member.getEmail(),token,error));
-        QVERIFY(AppSession::signIn(adminEmail(),adminPassword(),error));
-        QVERIFY(StaffAccounts::forMember(member.getId(),saved,error));QVERIFY(StaffAccounts::remove(member.getId(),saved,error));
-        QVERIFY2(member.supprimer(member.getId()),qPrintable(member.derniereErreur()));
+        QVERIFY(AppSession::isAdministrator());
+        QVERIFY(AppSession::canOpen("Dashboard") && AppSession::canOpen("Equipment"));
     }
     void windowNavigation() {
         QVERIFY2(!adminPassword().isEmpty(), "Set SKYSENSE_TEST_ADMIN_PASSWORD before running the navigation test.");
@@ -123,8 +95,8 @@ private slots:
         QVERIFY(AppSession::isAdministrator());
         auto *pages=window.findChild<QStackedWidget*>("workspaceModulePages");
         auto *sidebar=window.findChild<QWidget*>("servicesSidebar");
-        QVERIFY(pages && sidebar);QCOMPARE(pages->count(),6);
-        const QStringList names{"Dashboard","Stations","Equipment","Maintenance","Staff","Services"};
+        QVERIFY(pages && sidebar);QCOMPARE(pages->count(),5);
+        const QStringList names{"Dashboard","Stations","Equipment","Maintenance","Services"};
         for (int i=0;i<names.size();++i) {
             QPushButton *nav=nullptr;
             for(auto *b:sidebar->findChildren<QPushButton*>()) if(b->property("nav").toBool() && b->text()==names[i])nav=b;
@@ -132,12 +104,6 @@ private slots:
             auto *module=qobject_cast<QWidget*>(pages->currentWidget()->property("protectedModuleWidget").value<QObject*>());
             QVERIFY(module && module->isEnabled());QTest::qWait(40);
         }
-        window.findChild<QAction*>("manageManagerAccounts")->trigger();QCOMPARE(pages->currentIndex(),4);
-        auto *root=window.findChild<QWidget*>("staffRoot");auto *canvas=root->property("staffCanvas").value<QWidget*>();
-        QVERIFY(canvas->findChild<QWidget*>("staffAccountPanel")->isVisible());
-        auto *search=window.findChild<QLineEdit*>("workspaceSearch");
-        search->setText("STF-2025-012");QCOMPARE(canvas->findChild<QLabel*>("staffDetailName")->text(),QString("Alex Martin"));
-        for(auto *b:canvas->findChildren<QPushButton*>())if(b->property("tab").toBool() && b->text()=="Overview"){b->click();break;}
         AppTheme::instance()->setDark(true);QTest::qWait(50);AppTheme::instance()->setDark(false);
         const auto out=qEnvironmentVariable("SKYSENSE_INTEGRATION_PREVIEW");
         if(!out.isEmpty()) QVERIFY(window.grab().save(out));

@@ -16,7 +16,7 @@ contains(CONFIG, skysense_tests): DEFINES += SKYSENSE_UI_TESTS
 #   Modele : classe purement C++ (attributs, constructeurs, getters/setters, requetes preparees).
 #   Vue    : widgets ; aucune requete SQL, appels via l'objet du modele.
 # Integration : voir INTEGRATION.md.
-INCLUDEPATH += commun fenetre dashboard equipement station maintenance service staff compte
+INCLUDEPATH += commun fenetre dashboard equipement station maintenance service compte
 
 contains(CONFIG, skysense_integration_tests) {
     error(Legacy integration tests write to a different schema and are disabled. Use Tester_Oracle_Lecture_Seule.cmd.)
@@ -55,9 +55,9 @@ HEADERS += service/servicemodel.h service/serviceui.h
 
 RESOURCES += resources.qrc
 
-# Staff management and the verified workspace accounts
-SOURCES += staff/personnel.cpp staff/planningpersonnel.cpp staff/staffaccountpanel.cpp staff/staffaccounts.cpp staff/staffdata.cpp staff/staffprofile.cpp staff/stafftraining.cpp staff/stafftrainingdialog.cpp staff/staffui.cpp
-HEADERS += staff/personnel.h staff/planningpersonnel.h staff/staffaccountpanel.h staff/staffaccounts.h staff/staffdata.h staff/staffdesign.h staff/staffprofile.h staff/staffstatisticscurve.h staff/stafftraining.h staff/staffui.h
+# Workspace sign-in
+SOURCES += compte/authentication.cpp
+HEADERS += compte/authentication.h fenetre/workspacedesign.h
 SOURCES += commun/clicksound.cpp
 HEADERS += commun/clicksound.h commun/stationlabels.h
 qtHaveModule(multimedia) {

@@ -8,8 +8,7 @@
 #include "dashboardui.h"
 #include "sidebar.h"
 #include "stationui.h"
-#include "staffui.h"
-#include "staffdesign.h"
+#include "workspacedesign.h"
 #include "maintenanceui.h"
 #include "mainwindow.h"
 #include "appsession.h"
@@ -410,20 +409,17 @@ void SkySenseWindow::setupLoginUi()
     auto *stationsPage = new QWidget;
     auto *servicesPage = new QWidget;
     auto *maintenancePage = new QWidget;
-    auto *staffPage = new QWidget;
     setupEquipmentUi(equipmentPage);
     setupStationUi(stationsPage);
     setupServiceContent(servicesPage);
     setupMaintenanceContent(maintenancePage);
-    setupStaffUi(staffPage);
-    const QStringList moduleNames{"Dashboard", "Stations", "Equipment", "Maintenance", "Staff", "Services"};
+    const QStringList moduleNames{"Dashboard", "Stations", "Equipment", "Maintenance", "Services"};
     
     for (const QString &name : moduleNames) {
         QWidget *module = nullptr;
         if (name == "Stations") module = stationsPage;
         else if (name == "Equipment") module = equipmentPage;
         else if (name == "Maintenance") module = maintenancePage;
-        else if (name == "Staff") module = staffPage;
         else if (name == "Services") module = servicesPage;
         else {
             module = new DashboardPage([modulePages,moduleNames](const QString &target) {
@@ -455,7 +451,7 @@ void SkySenseWindow::setupLoginUi()
     auto *workspaceBodyLayout = new QVBoxLayout(workspaceBody);
     workspaceBodyLayout->setContentsMargins(0, 0, 0, 0);
     workspaceBodyLayout->setSpacing(0);
-    auto *sharedHeader = new StaffDesign::Masthead(workspaceBody);
+    auto *sharedHeader = new WorkspaceDesign::Masthead(workspaceBody);
     sharedHeader->setObjectName("workspaceHeader");
     sharedHeader->setFixedHeight(80);
     sharedHeader->setStyleSheet(
@@ -482,16 +478,6 @@ void SkySenseWindow::setupLoginUi()
     auto *headerLayout = new QHBoxLayout(sharedHeader);
     headerLayout->setContentsMargins(34, 12, 24, 12);
     headerLayout->setSpacing(16);
-    auto *staffTitle=new QWidget(sharedHeader);
-    auto *staffHeading=new QVBoxLayout(staffTitle);
-    staffHeading->setContentsMargins(0,0,8,0);staffHeading->setSpacing(0);
-    auto *eyebrow=new QLabel("Personnel",staffTitle);
-    eyebrow->setStyleSheet("font:600 12px 'Segoe UI';color:#554a88;background:transparent;");
-    auto *title=new QLabel("Staff Management",staffTitle);
-    title->setObjectName("staffHeadingText");
-    title->setStyleSheet("font:700 26px 'Segoe UI';color:#211a43;background:transparent;");
-    staffHeading->addWidget(eyebrow);staffHeading->addWidget(title);
-    headerLayout->addWidget(staffTitle);
     auto *sharedSearch = new QLineEdit(sharedHeader);
     sharedSearch->setObjectName("workspaceSearch");
     sharedSearch->setFixedHeight(50);
@@ -499,15 +485,6 @@ void SkySenseWindow::setupLoginUi()
     sharedSearch->setClearButtonEnabled(true);
     sharedSearch->addAction(workspaceHeaderIcon("search", QColor("#5d77ad")), QLineEdit::LeadingPosition);
     headerLayout->addWidget(sharedSearch, 1);
-    auto *staffCanvas=staffPage->property("staffCanvas").value<QWidget *>();
-    auto *notificationBell=staffCanvas->findChild<QPushButton *>("staffAlerteEffectif");
-    if(notificationBell) {
-        notificationBell->setParent(sharedHeader);
-        notificationBell->setCursor(Qt::PointingHandCursor);
-        notificationBell->setStyleSheet("QPushButton {padding:0;border:1px solid #dfdceb;border-radius:17px;background:#faf9ff;}"
-                                       "QPushButton:hover{background:#e8e4fa;}");
-        headerLayout->addWidget(notificationBell);
-    }
 
     auto *calendarLabel = new QLabel(sharedHeader);
     calendarLabel->setObjectName("workspaceCalendarIcon");
@@ -629,14 +606,6 @@ void SkySenseWindow::setupLoginUi()
     profileCardAction->setDefaultWidget(profileCard);
     profileMenu->addAction(profileCardAction);
     profileMenu->addSeparator();
-    auto *manageLogins=profileMenu->addAction("Manage manager accounts");
-    manageLogins->setObjectName("manageManagerAccounts");
-    connect(profileMenu,&QMenu::aboutToShow,this,[manageLogins]{manageLogins->setVisible(AppSession::isAdministrator());});
-    connect(manageLogins,&QAction::triggered,this,[staffPage,modulePages,moduleNames]{
-        if (!AppSession::isAdministrator()) return;
-        modulePages->setCurrentIndex(moduleNames.indexOf("Staff"));
-        openStaffAccess(staffPage);
-    });
     auto *headerSignOut = profileMenu->addAction("Sign out");
     headerSignOut->setObjectName("workspaceHeaderSignOutAction");
     headerSignOut->setIcon(workspaceHeaderIcon("logout", QColor("#b42332")));
@@ -655,25 +624,20 @@ void SkySenseWindow::setupLoginUi()
         stationsPage->findChild<QLineEdit *>("globalStationSearch"),
         equipmentPage->findChild<QLineEdit *>("globalEquipmentSearch"),
         maintenancePage->findChild<QLineEdit *>("maintenanceGlobalSearch"),
-        staffPage->property("staffCanvas").value<QWidget *>()->findChild<QLineEdit *>("staffSearch"),
         servicesPage->findChild<QLineEdit *>("serviceGlobalSearch")
     };
     const QStringList searchPrompts{
-        "Search stations, equipment, maintenance, staff or services...",
+        "Search stations, equipment, maintenance or services...",
         "Search stations by ID, name, city or region...",
         "Search equipment by serial number, type, model, station or location...",
         "Search maintenance by equipment, station or technician...",
-        "Search staff by name, function, status or email...",
         "Search services by ID, title, type, station or assignee..."
     };
-    auto syncHeader = [modulePages, moduleSearches, searchPrompts, sharedSearch, staffTitle, sharedHeader, notificationBell] {
+    auto syncHeader = [modulePages, moduleSearches, searchPrompts, sharedSearch, sharedHeader] {
         const int index = modulePages->currentIndex();
-        staffTitle->setVisible(index==4);
-        if(notificationBell) notificationBell->setVisible(index==4);
-        sharedHeader->setProperty("staffMode",index==4);
         sharedHeader->fitControls();
         sharedHeader->update();
-        sharedSearch->setVisible(index != 1 && index != 5);
+        sharedSearch->setVisible(index != 1 && index != 4);
         QSignalBlocker blocked(sharedSearch);
         sharedSearch->setPlaceholderText(searchPrompts.value(index));
         sharedSearch->setText(index >= 0 && index < moduleSearches.size() && moduleSearches[index]
@@ -697,7 +661,7 @@ void SkySenseWindow::setupLoginUi()
     });
     for (auto *moduleSearch : moduleSearches)
         if (moduleSearch) connect(moduleSearch, &QLineEdit::textChanged, this, [syncHeader](const QString &) { syncHeader(); });
-    const QList<QWidget *> dateAwarePages{stationsPage,equipmentPage,maintenancePage,staffPage,servicesPage};
+    const QList<QWidget *> dateAwarePages{stationsPage,equipmentPage,maintenancePage,servicesPage};
     for (QWidget *page : dateAwarePages) page->setProperty("workspaceReportDate", sharedDate->date());
     connect(sharedDate, &QDateEdit::dateChanged, this, [equipmentPage, servicesPage, dateAwarePages](const QDate &date) {
         for (QWidget *page : dateAwarePages) page->setProperty("workspaceReportDate", date);
@@ -791,8 +755,8 @@ void SkySenseWindow::setupLoginUi()
     pages->addWidget(loginPage);
     pages->addWidget(workspacePage);
     pages->setCurrentWidget(loginPage);
-    auto performSignOut = [this,pages,emailInput,passwordInput,loginError,staffPage,applyRoleAccess]() {
-        AppSession::clear();refreshStaffSession(staffPage);applyRoleAccess({});
+    auto performSignOut = [this,pages,emailInput,passwordInput,loginError,applyRoleAccess]() {
+        AppSession::clear();applyRoleAccess({});
         passwordInput->clear();emailInput->clear();loginError->hide();
         pages->setCurrentWidget(loginPage);
     };
@@ -824,7 +788,7 @@ void SkySenseWindow::setupLoginUi()
         if (confirmation.exec() == QMessageBox::Yes) performSignOut();
     });
     connect(signInButton,&QPushButton::clicked,this,[this,pages,workspacePage,emailInput,passwordInput,loginError,
-                                                      applyRoleAccess,workspaceSidebar,staffPage]() {
+                                                      applyRoleAccess,workspaceSidebar]() {
         if (pages->currentWidget()!=loginPage) return;
         QString error;
         const bool ok=AppSession::signIn(emailInput->text(),passwordInput->text(),error);
@@ -836,22 +800,15 @@ void SkySenseWindow::setupLoginUi()
         const QString role=AppSession::role();
         for (auto *button:workspaceSidebar->findChildren<QPushButton*>())
             if (button->property("nav").toBool()) button->setEnabled(AppSession::canOpen(button->text()));
-        refreshStaffSession(staffPage);
         if (auto *profileName = workspacePage->findChild<QLabel *>("workspaceProfileName"))
             profileName->setText(AppSession::displayName());
         if (auto *profileRole = workspacePage->findChild<QLabel *>("workspaceProfileRole"))
             profileRole->setText(displayWorkspaceRole(role));
         if(auto *avatar=workspacePage->findChild<QLabel *>("workspaceAvatar")){
-            avatar->setText(StaffDesign::initials({},{},AppSession::displayName()));
+            avatar->setText(WorkspaceDesign::initials({},{},AppSession::displayName()));
             avatar->setAccessibleName("Initials of "+AppSession::displayName());
         }
         applyRoleAccess(AppSession::role());
-        if (auto *staffRoot = workspacePage->findChild<QWidget *>("staffRoot")) {
-            if (auto *canvas = staffRoot->property("staffCanvas").value<QWidget *>()) {
-                if (auto *staffName = canvas->findChild<QLabel *>("staffOperatorName"))
-                    staffName->setText(AppSession::displayName());
-            }
-        }
         pages->setCurrentWidget(workspacePage);
     });
 

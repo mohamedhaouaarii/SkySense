@@ -10,16 +10,12 @@
 #include <QScreen>
 #include <QSettings>
 #include <QStyle>
-#include <QTemporaryDir>
 
 #include "equipement.h"
 #include "stationdata.h"
 #include "maintenancemodel.h"
 #include "servicemodel.h"
-#include "personnel.h"
-#include "staffprofile.h"
 #include "dashboarddata.h"
-#include <memory>
 
 static int checkOracleReadOnly()
 {
@@ -43,13 +39,6 @@ static int checkOracleReadOnly()
     error.clear(); QVector<ServiceRecord> services;
     success = ServiceModel().loadAll(services, &error);
     report("Services", success, services.size(), error);
-    Personnel personnel;
-    std::unique_ptr<QSqlQueryModel> staff(personnel.afficher());
-    if (staff) while (staff->canFetchMore()) staff->fetchMore();
-    report("Staff", bool(staff), staff ? staff->rowCount() : 0, personnel.derniereErreur());
-    error.clear(); QHash<QString,QList<bool>> permissions; QList<Staff::AuditEntry> history;
-    success = StaffProfile::load(permissions, history, error);
-    report("Staff profiles", success, permissions.size(), error);
     error.clear(); DashboardSnapshot snapshot;
     success = loadDashboardSnapshot(Connection::createInstance().database(), &snapshot, &error);
     report("Dashboard", success, snapshot.equipment, error);
@@ -63,26 +52,21 @@ int main(int argc, char *argv[])
 {
     QLocale::setDefault(QLocale(QLocale::English,QLocale::UnitedStates));
     QApplication app(argc, argv);
-    app.setApplicationName("SkySense Meriem Staff");
+    app.setApplicationName("SkySense");
     app.setApplicationDisplayName("SkySense");
     app.setOrganizationName("CoreVision");
     QSettings preferences;
     if (!preferences.contains("integration/preferencesCopied")) {
         QSettings existing("CoreVision","SkySense");
         for (const QString &key:existing.allKeys())
-            if (key=="appearance/darkMode" || key.startsWith("Staff/Effectifs/"))
-                if (!preferences.contains(key)) preferences.setValue(key,existing.value(key));
+            if (key=="appearance/darkMode" && !preferences.contains(key))
+                preferences.setValue(key,existing.value(key));
         preferences.setValue("integration/preferencesCopied",true);
     }
     app.setStyle("Fusion");
     const bool preview = app.arguments().contains("--preview")
         || app.arguments().contains("--skip-oracle");
     app.setProperty("oraclePreview", preview);
-    QTemporaryDir previewData;
-    if (preview) {
-        if (!previewData.isValid()) return 1;
-        app.setProperty("staffStoragePath", previewData.filePath("staff.json"));
-    }
     if (!app.arguments().contains("--skip-oracle")) {
         Connection &connection = Connection::createInstance();
         if (!connection.createConnection()) {

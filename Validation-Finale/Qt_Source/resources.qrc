@@ -23,11 +23,6 @@
   <file>assets/stations/station_06.png</file>
   <file>assets/stations/station_07.png</file>
   <file>assets/stations/station_08.png</file>
-  <file alias="assets/reference.png">assets/staff/reference.png</file>
-  <file alias="assets/skysense_logo.png">assets/staff/skysense_logo.png</file>
-  <file>styles/staff.qss</file>
-  <file>assets/staff/sidebar_radar.jpg</file>
-  <file>assets/staff/header_radar.jpg</file>
  </qresource>
  <qresource prefix="/images">
   <file alias="background.jpg">assets/maintenance/background.jpg</file>

@@ -31,9 +31,6 @@ void symbol(QPainter &p, const QString &name, QColor color)
         for (int y : {4,14}) { p.drawRoundedRect(QRectF(3,y,18,6),1,1); p.drawPoint(6,y+3); p.drawLine(16,y+3,18,y+3); }
     } else if (name == "tool") {
         path.moveTo(15,3); path.cubicTo(6,0,8,10,10,11); path.lineTo(2,19); path.lineTo(5,22); path.lineTo(14,13); path.cubicTo(23,15,25,6,21,4); path.lineTo(17,8); path.lineTo(14,6); path.closeSubpath(); p.drawPath(path);
-    } else if (name == "people") {
-        p.drawEllipse(QRectF(8,2,8,8)); path.moveTo(3,22); path.cubicTo(3,9,21,9,21,22); p.drawPath(path);
-        p.drawArc(QRectF(17,4,6,7),-90*16,180*16); p.drawArc(QRectF(17,13,10,14),0,90*16);
     } else if (name == "grid") {
         for(int x : {3,14}) for(int y : {3,14}) p.drawRoundedRect(QRectF(x,y,7,7),1,1);
     }
@@ -66,7 +63,7 @@ public:
         brand->setGraphicsEffect(brandGlow);
         column->addWidget(brand); column->addSpacing(15);
         static const QHash<QString,QString> icons{{"Dashboard","home"},{"Stations","pin"},{"Equipment","equipment"},
-                                                  {"Maintenance","tool"},{"Staff","people"},{"Services","grid"}};
+                                                  {"Maintenance","tool"},{"Services","grid"}};
         for(int i=0;i<navigationNames.size();++i) {
             auto *nav=new QPushButton(navigationNames[i]); nav->setCursor(Qt::PointingHandCursor);
             nav->setProperty("nav",true); nav->setProperty("active",navigationNames[i]==initialSection);

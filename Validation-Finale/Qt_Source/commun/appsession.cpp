@@ -1,5 +1,5 @@
 #include "appsession.h"
-#include "staffaccounts.h"
+#include "authentication.h"
 
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -7,7 +7,7 @@
 #include <QDebug>
 
 namespace {
-StaffAccounts::Identity session;
+Authentication::Identity session;
 void identifyDatabaseSession(const QString &name)
 {
     if (!QSqlDatabase::contains()) return;
@@ -28,7 +28,7 @@ namespace AppSession {
 bool signIn(const QString &email,const QString &password,QString &error)
 {
     clear();
-    if (!StaffAccounts::authenticate(email,password,session,error)) return false;
+    if (!Authentication::authenticate(email,password,session,error)) return false;
     identifyDatabaseSession(session.name);
     return true;
 }
@@ -44,7 +44,7 @@ bool canOpen(const QString &module)
 bool stillValid()
 {
     if (!active()) return false;
-    return StaffAccounts::current(session.id,session.revision,session.role);
+    return Authentication::current(session.id,session.revision,session.role);
 }
 qint64 accountId() { return session.id; }
 int revision() { return session.revision; }
