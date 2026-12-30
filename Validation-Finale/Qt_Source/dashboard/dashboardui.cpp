@@ -40,7 +40,7 @@
 #include <QVBoxLayout>
 #include <QtMath>
 
-// Tableau de bord de la partie Equipement : uniquement des donnees de la table EQUIPEMENT.
+// Equipment, live measurements and authorized operational summaries.
 namespace {
 QColor ink() { return QColor(AppTheme::dark() ? "#edf4ff" : "#142942"); }
 QColor muted() { return QColor(AppTheme::dark() ? "#9eb3cb" : "#62778c"); }
@@ -171,6 +171,49 @@ public:
     void enterEvent(QEnterEvent *e) override {QAbstractButton::enterEvent(e);update();}
     void leaveEvent(QEvent *e) override {QAbstractButton::leaveEvent(e);update();}
 };
+class OperationCard final : public QAbstractButton {
+    QStringList lines;
+    QColor accent;
+public:
+    const QString module;
+    explicit OperationCard(const QString &name):module(name){
+        setFixedHeight(136);setMinimumWidth(155);
+        setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+        setCursor(Qt::PointingHandCursor);setFocusPolicy(Qt::StrongFocus);
+        setAccessibleName("Open "+module);
+    }
+    void display(const OperationSummary &item){
+        lines.clear();
+        accent=muted();
+        if(!item.loaded)lines<<"Data unavailable";
+        else if(!item.total)lines<<"No records";
+        else {
+            lines<<QString::number(item.primary)+" "+item.primaryLabel
+                 <<QString("%1 %2 / %3 total").arg(item.secondary).arg(item.secondaryLabel).arg(item.total)
+                 <<item.detail;
+            const QColor tint=item.primary?(module=="Staff"?amber:red):green;
+            accent=AppTheme::dark()?tint.lighter(145):tint.darker(155);
+        }
+        setAccessibleDescription(lines.join(", "));
+        setToolTip((module+" — "+lines.join(" · ")).toHtmlEscaped());
+        update();
+    }
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
+        const qreal w=width();
+        p.setPen(QPen(hasFocus()||underMouse()?blue:edge(),hasFocus()?2:1));
+        p.setBrush(surface());p.drawRoundedRect(rect().adjusted(1,1,-1,-1),15,15);
+        words(p,{15,9,w-46,24},module,15,ink(),QFont::DemiBold);
+        words(p,{w-30,9,24,24},"→",17,muted());
+        words(p,{15,38,w-26,25},lines.value(0),15,accent,QFont::DemiBold);
+        words(p,{15,65,w-26,21},lines.value(1),12,muted());
+        if(lines.size()>2){
+            p.setPen(edge());p.drawLine(15,94,width()-15,94);
+            words(p,{15,100,w-26,25},lines.last(),12,ink(),QFont::Medium);
+        }
+    }
+};
+
 class HealthChart final : public QWidget {
 public:
     DashboardSnapshot snapshot; qreal progress=1;
@@ -181,17 +224,17 @@ public:
         const QRectF ring(12,(height()-d)/2.,d,d);
         const int counts[]={snapshot.online,snapshot.offline,snapshot.servicing,snapshot.other};
         const QColor colors[]={green,red,amber,violet};
-        const bool ready=snapshot.available && snapshot.equipment;
+        const bool ready=snapshot.available && snapshot.monitored();
         p.setPen(QPen(edge(),15));p.drawEllipse(ring);
         qreal angle=90;
         if(ready)for(int i=0;i<4;++i) {
             if(!counts[i])continue;
-            const qreal span=360.*counts[i]/snapshot.equipment*progress;
-            const qreal gap=counts[i]==snapshot.equipment?0:qMin(3.,span*.18);
+            const qreal span=360.*counts[i]/snapshot.monitored()*progress;
+            const qreal gap=counts[i]==snapshot.monitored()?0:qMin(3.,span*.18);
             p.setPen(QPen(colors[i],16,Qt::SolidLine,Qt::FlatCap));
             p.drawArc(ring,qRound((angle-gap/2)*16),-qRound((span-gap)*16));angle-=span;
         }
-        const QString ratio=ready?QString::number(qRound(100.*snapshot.online/snapshot.equipment))+"%":"—";
+        const QString ratio=ready?QString::number(qRound(100.*snapshot.online/snapshot.monitored()))+"%":"—";
         words(p,{ring.x(),ring.center().y()-25,d,35},ratio,d<130?23:30,ink(),QFont::Bold,Qt::AlignCenter);
         words(p,{ring.x(),ring.center().y()+9,d,19},"online",12,muted(),QFont::Medium,Qt::AlignCenter);
         const QStringList labels{"Online","Offline","Maintenance","Other"};
@@ -729,6 +772,27 @@ struct DashboardPage::Content {
     ShareBar *freshnessBar=new ShareBar(green);
     QComboBox *filter=new QComboBox;
     QGridLayout *metricGrid=new QGridLayout, *chartGrid=new QGridLayout;
+    QGridLayout *operationGrid=new QGridLayout;
+    QVector<OperationCard*> links;
+    QStringList layoutKey;
+    void arrangeOperations(){
+        const int cols=columns>=40?4:2;
+        QStringList key{QString::number(cols)};
+        for(auto *link:links)if(AppSession::canOpen(link->module))key<<link->module;
+        if(key==layoutKey)return;
+        layoutKey=key;
+        int i=0;
+        for(auto *link:links){
+            operationGrid->removeWidget(link);
+            const bool allowed=key.contains(link->module);
+            if(allowed){
+                operationGrid->addWidget(link,i/cols,i%cols);
+                ++i;
+            }
+            link->setVisible(allowed);
+        }
+        for(int j=0;j<4;++j)operationGrid->setColumnStretch(j,j<qMin(i,cols)?1:0);
+    }
     QVBoxLayout *watchRows=new QVBoxLayout;
     Panel *healthPanel=new Panel, *typePanel=new Panel;
     WeatherPanel *weatherPanel=nullptr;
@@ -744,7 +808,7 @@ struct DashboardPage::Content {
     void fillWatchList() {
         QStringList key{QString::number(filter->currentIndex()),QString::number(snapshot.available),QString::number(AppSession::canOpen("Equipment"))};
         for(const auto &item:snapshot.watchList)
-            key << item.id << item.type << item.model << item.follower << item.status
+            key << item.id << item.type << item.model << item.follower << item.status << QString::number(item.unavailable)
                 << item.updated.toString(Qt::ISODate) << QString::number(item.ageDays);
         if(watchKey==key)return;
         watchKey=key;
@@ -755,6 +819,7 @@ struct DashboardPage::Content {
             if(filter->currentIndex()==1 && status!="offline") continue;
             if(filter->currentIndex()==2 && status!="maintenance") continue;
             if(filter->currentIndex()==3 && !(item.ageDays<0||item.ageDays>=staleDays)) continue;
+            if(filter->currentIndex()==4 && !item.unavailable)continue;
             ++total;if(shown++>=5)continue;
             auto *row=button("");row->setMinimumHeight(66);row->setObjectName("dashboardWatchRow");
             row->setStyleSheet("QPushButton{background:#f6f9fd;border:1px solid #e6edf5;border-radius:10px;}QPushButton:hover{background:#e9f3fc;border-color:#7eb6d3;}QPushButton:focus{border:2px solid #287cbd;}");
@@ -778,7 +843,7 @@ struct DashboardPage::Content {
             }
             h->addLayout(texts,1);
             const bool offline=status=="offline", servicing=status=="maintenance";
-            h->addWidget(new StatusPill(offline?"Offline":servicing?"Maintenance":"Needs update",offline?red:amber));
+            h->addWidget(new StatusPill(offline?"Offline":servicing?"Maintenance":item.unavailable?"Unavailable":"Needs update",offline?red:amber));
             h->addWidget(label("  →",18));
             row->setAccessibleName(item.id+": "+item.type+", "+item.status);
             row->setEnabled(AppSession::canOpen("Equipment"));
@@ -802,26 +867,28 @@ struct DashboardPage::Content {
         if(auto *open=owner->findChild<QPushButton*>("dashboardOpenInventory"))open->setVisible(canOpen);
         const bool firstLoad=snapshot.available && !health->snapshot.available;
         health->snapshot=snapshot;types->snapshot=snapshot;
-        const bool ok=snapshot.available&&snapshot.equipment>0;
+        const bool ok=snapshot.available&&snapshot.monitored()>0;
         const int counts[]={snapshot.equipment,snapshot.online,snapshot.offline,snapshot.servicing};
-        const QStringList notes{QString("%1 device type%2").arg(snapshot.types.size()).arg(snapshot.types.size()!=1?"s":""),
-                                "Operational","Needs attention","Under repair"};
+        const QStringList notes{QString("%1 reserve · %2 retired").arg(snapshot.reserve).arg(snapshot.retired),
+                                QString("%1 usable").arg(snapshot.usable()),snapshot.offline?"Needs attention":"No offline devices",snapshot.servicing?"Out of service":"No repairs underway"};
         for(int i=0;i<metrics.size();++i){
             metrics[i]->number=snapshot.available?QString::number(counts[i]):"—";
             metrics[i]->note=snapshot.available?notes[i]:"Waiting for connection";
-            metrics[i]->ratio=i==0||!ok?-1:qreal(counts[i])/snapshot.equipment;
+            metrics[i]->ratio=i==0||!ok?-1:qreal(counts[i])/snapshot.monitored();
             metrics[i]->update();
         }
         updated->setStyleSheet(QString("color:%1;font:600 12px 'Segoe UI';background:transparent;").arg(snapshot.available?"#a1f7e5":"#ffcf92"));
         updated->setText(snapshot.available? "Updated "+snapshot.refreshed.toString("HH:mm:ss"):"Data unavailable");
         greeting->setText(QLocale(QLocale::English).toString(QDate::currentDate(),"dddd, dd MMMM yyyy"));
-        watchSummary->setText(snapshot.available?QString("%1 offline  ·  %2 in maintenance  ·  %3 overdue")
-                              .arg(snapshot.offline).arg(snapshot.servicing).arg(snapshot.stale)
+        watchSummary->setText(snapshot.available?QString("%1 offline  ·  %2 in maintenance  ·  %3 overdue  ·  %4 online but unavailable")
+                              .arg(snapshot.offline).arg(snapshot.servicing).arg(snapshot.stale).arg(snapshot.unavailableOnline)
                               :"Status unavailable");
-        const int fresh=snapshot.equipment-snapshot.stale;
-        freshness->setText(snapshot.available?QString("%1 of %2 devices updated in the last %3 days").arg(fresh).arg(snapshot.equipment).arg(staleDays)
+        for(auto *link:links)link->display(snapshot.operations.value(link->module));
+        arrangeOperations();
+        const int fresh=snapshot.monitored()-snapshot.stale;
+        freshness->setText(snapshot.available?QString("%1 of %2 devices updated in the last %3 days").arg(fresh).arg(snapshot.monitored()).arg(staleDays)
                            :"Update history unavailable.");
-        freshnessBar->setRatio(ok?qreal(fresh)/snapshot.equipment:-1);
+        freshnessBar->setRatio(ok?qreal(fresh)/snapshot.monitored():-1);
         fillWatchList();
         health->update(); types->update();
         if(!firstLoad)return;
@@ -843,7 +910,7 @@ DashboardPage::DashboardPage(std::function<void(const QString &)> navigate,QWidg
     layout->setSizeConstraint(QLayout::SetMinAndMaxSize);
     scroll->setWidget(body);
     auto *head=new QVBoxLayout(c.banner);head->setContentsMargins(24,15,24,16);head->setSpacing(3);
-    auto *heading=title("Equipment overview",28);
+    auto *heading=title("Operations overview",28);
     heading->setStyleSheet("color:white;font:700 28px 'Segoe UI';background:transparent;");
     c.greeting->setStyleSheet("color:#d6e9ff;font:500 13px 'Segoe UI';background:transparent;");
     c.greeting->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
@@ -851,7 +918,7 @@ DashboardPage::DashboardPage(std::function<void(const QString &)> navigate,QWidg
     head->addWidget(heading);head->addWidget(c.greeting);head->addStretch();
     auto *state=new QHBoxLayout;state->setSpacing(15);
     auto *refreshButton=button("↻   Refresh");refreshButton->setObjectName("dashboardRefreshButton");
-    refreshButton->setToolTip("Reload equipment and measurements");
+    refreshButton->setToolTip("Reload all dashboard data");
     refreshButton->setMinimumHeight(0);
     refreshButton->setStyleSheet("QPushButton{background:rgba(255,255,255,24);color:white;border:1px solid rgba(255,255,255,90);border-radius:7px;padding:5px 12px;font:600 12px 'Segoe UI';}QPushButton:hover,QPushButton:focus{background:#2460af;}");
     state->addWidget(c.updated);state->addWidget(refreshButton);state->addStretch();head->addLayout(state);
@@ -908,11 +975,20 @@ DashboardPage::DashboardPage(std::function<void(const QString &)> navigate,QWidg
     const int kinds[]={1,5,6,7};
     c.metricGrid->setSpacing(12);layout->addLayout(c.metricGrid);
     for(int i=0;i<names.size();++i) {
-        auto *tile=new Metric(names[i],colors[i],kinds[i]);tile->setObjectName(QString("dashboardMetric%1").arg(i));c.metrics.append(tile);
+        auto *tile=new Metric(i==3?QStringLiteral("Under repair"):names[i],colors[i],kinds[i]);tile->setObjectName(QString("dashboardMetric%1").arg(i));c.metrics.append(tile);
         const auto filter=i?names[i]:QString();
         tile->setToolTip(i?"View "+filter.toLower()+" equipment":"View all equipment");
         connect(tile,&QAbstractButton::clicked,this,[this,filter]{content->openInventory(filter);});
     }
+    c.operationGrid->setSpacing(12);layout->addLayout(c.operationGrid);
+    for(const QString &module:QStringList{"Stations","Services","Maintenance","Staff"}){
+        auto *link=new OperationCard(module);
+        link->setParent(c.banner->parentWidget());
+        link->setObjectName("dashboard"+module);
+        connect(link,&QAbstractButton::clicked,this,[this,module]{if(AppSession::canOpen(module))content->navigate(module);});
+        c.links<<link;
+    }
+    layout->addWidget(c.weatherPanel);
     auto configurePanel=[&](Panel *panel,const QString &heading,QWidget *chart){
         panel->setMinimumHeight(263);
         auto *v=new QVBoxLayout(panel);v->setContentsMargins(20,17,20,12);v->setSpacing(4);
@@ -921,12 +997,10 @@ DashboardPage::DashboardPage(std::function<void(const QString &)> navigate,QWidg
     configurePanel(c.healthPanel,"Devices by status",c.health);
     configurePanel(c.typePanel,"Devices by type",c.types);
     c.chartGrid->setSpacing(14);layout->addLayout(c.chartGrid);
-    layout->addWidget(c.weatherPanel);
-
     auto *watch=new Panel;auto *wLayout=new QVBoxLayout(watch);wLayout->setContentsMargins(20,18,20,18);wLayout->setSpacing(12);
     auto *wHeader=new QHBoxLayout;auto *wTitles=new QVBoxLayout;wTitles->setSpacing(3);
     wTitles->addWidget(title("Needs attention",17));wTitles->addWidget(c.watchSummary);
-    c.watchSummary->setWordWrap(true);wHeader->addLayout(wTitles,1);c.filter->addItems({"All","Offline","Maintenance","Needs update"});c.filter->setMinimumHeight(35);
+    c.watchSummary->setWordWrap(true);wHeader->addLayout(wTitles,1);c.filter->addItems({"All","Offline","Maintenance","Needs update","Unavailable online"});c.filter->setMinimumHeight(35);
     c.filter->setAccessibleName("Filter alerts");c.filter->setObjectName("dashboardWatchFilter");
     c.filter->setStyleSheet("QComboBox{background:#edf5fd;border:1px solid #d8e7f2;border-radius:8px;padding:6px 30px 6px 14px;color:#245675;min-width:130px;font-size:12px;}"
                             "QComboBox::drop-down{subcontrol-origin:padding;subcontrol-position:center right;width:26px;border:none;background:transparent;}"
@@ -970,6 +1044,7 @@ void DashboardPage::resizeEvent(QResizeEvent *event) {
     const int mode=cols*10+(width()>=830?2:1);
     if(c.columns==mode)return;
     c.columns=mode;
+    c.arrangeOperations();
     for(auto *m:c.metrics)c.metricGrid->removeWidget(m);
     for(int i=0;i<c.metrics.size();++i)c.metricGrid->addWidget(c.metrics[i],i/cols,i%cols);
     for(int i=0;i<4;++i)c.metricGrid->setColumnStretch(i,i<cols?1:0);
