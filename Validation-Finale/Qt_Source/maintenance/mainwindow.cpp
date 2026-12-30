@@ -359,22 +359,15 @@ public:
                 : e.name + " — " + e.station;
             cEq->addItem(equipmentLabel, e.id);
         }
-        if (oracleMode) {
-            cEq->setItemText(0, "Equipment link is not in the current Oracle table");
-            cEq->setEnabled(false);
-            cEq->setToolTip("The existing MAINTENANCE table has no equipment-link column. The selection cannot be saved.");
-        }
+        cEq->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        cEq->setObjectName("interventionEquipment");
         cStation = new QComboBox;
         cStation->addItem("Select station", QVariant());
         for (const StationChoice &station : stations) {
             const QString label = oracleMode ? station.name + " — " + station.id : station.name;
             cStation->addItem(label, station.id);
         }
-        if (oracleMode) {
-            cStation->setItemText(0, "Station link is not in the current Oracle table");
-            cStation->setEnabled(false);
-            cStation->setToolTip("The existing MAINTENANCE table has no station-link column. The selection cannot be saved.");
-        }
+        cStation->setObjectName("interventionStation");
         cTech = new QComboBox;
         cTech->addItem("Select technician", QVariant());
         for (const auto &t : techs)
@@ -382,9 +375,16 @@ public:
         cTech->setEditable(false);
         cTech->setInsertPolicy(QComboBox::NoInsert);
         cTech->setCurrentIndex(0);
-        if (oracleMode && cTech->count() == 1) {
-            cTech->setItemText(0, "No active technicians found in Oracle");
-            cTech->setEnabled(false);
+        cTech->setObjectName("interventionTechnician");
+        if(oracleMode){
+            refreshChoices();
+            connect(cEq,&QComboBox::currentIndexChanged,this,[this](int){
+                const auto assigned=cEq->currentData(Qt::UserRole+1).toString();
+                cStation->setCurrentIndex(assigned.isEmpty()?0:qMax(0,cStation->findData(assigned)));
+            });
+            auto *timer=new QTimer(this);
+            connect(timer,&QTimer::timeout,this,[this]{if(isVisible())refreshChoices();});
+            timer->start(1000);
         }
         cPr = new QComboBox; cPr->addItems({"High", "Medium", "Low"});
         cSt = new QComboBox; cSt->addItems({"Planned", "In Progress", "Completed"});
@@ -418,7 +418,7 @@ public:
             const int equipmentIndex = it->equipId.trimmed().isEmpty() ? 0 : cEq->findData(it->equipId);
             cEq->setCurrentIndex(qMax(0, equipmentIndex)); cTech->setCurrentText(it->tech);
             int stationIndex = it->stationId.trimmed().isEmpty() ? -1 : cStation->findData(it->stationId);
-            if (stationIndex < 0 && !it->stationName.trimmed().isEmpty())
+            if (!oracleMode && stationIndex < 0 && !it->stationName.trimmed().isEmpty())
                 stationIndex = cStation->findText(it->stationName, Qt::MatchContains);
             cStation->setCurrentIndex(qMax(0, stationIndex));
             if (!cTech->isEditable()) {
@@ -451,6 +451,9 @@ public:
         connect(bb, &QDialogButtonBox::accepted, this, [this] { if (validate()) accept(); });
         connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
     }
+    void copyChoices(QVector<Equipment> &equipment, QVector<StationChoice> &sites) const {
+        if(oracleMode){equipment=eqs;sites=stations;}
+    }
     Intervention result() const {
         Intervention r; QString s = cSt->currentText();
         r.equipId = cEq->currentData().toString();
@@ -470,9 +473,66 @@ public:
         return r;
     }
 private:
+    QStringList signature;
+    QString lookupError;
+    bool refreshChoices() {
+        MaintenanceModel model;
+        QVector<EquipmentChoice> devices;
+        QVector<StationChoice> sites;
+        QVector<Technician> staff;
+        lookupError.clear();
+        if(!model.loadEquipmentChoices(devices,&lookupError) ||
+           !model.loadStationChoices(sites,&lookupError) ||
+           !model.loadTechnicians(staff,&lookupError)){
+            for(auto *combo:{cEq,cStation,cTech}){
+                combo->setEnabled(false);combo->setToolTip(lookupError);
+            }
+            return false;
+        }
+        QStringList key{"equipment"};
+        for(const auto &e:devices)key<<e.id<<e.type<<e.model<<e.location<<e.stationId;
+        key<<"stations";
+        for(const auto &st:sites)key<<st.id<<st.name;
+        key<<"technicians";
+        for(const auto &t:staff)key<<QString::number(t.id)<<t.name;
+        for(auto *combo:{cEq,cStation,cTech}){
+            combo->setEnabled(true);combo->setToolTip({});
+        }
+        if(key==signature)return true;
+        signature=key;
+        const auto equipment=cEq->currentData(),site=cStation->currentData(),tech=cTech->currentData();
+        QSignalBlocker first(cEq),second(cStation),third(cTech);
+        eqs.clear();stations=sites;
+        cEq->clear();cStation->clear();cTech->clear();
+        cEq->addItem(devices.isEmpty()?"No equipment registered":"Select equipment");
+        cStation->addItem(sites.isEmpty()?"No stations registered":"Select station");
+        cTech->addItem(staff.isEmpty()?"No active staff":"Select technician");
+        for(const auto &e:devices){
+            eqs.append({e.id,e.type,stationLocationLabel(e.location),e.model,-1,e.maintenanceIntervalDays});
+            QString text=e.id+" — "+e.type;
+            if(!e.model.isEmpty())text+=" — "+e.model;
+            cEq->addItem(text,e.id);
+            cEq->setItemData(cEq->count()-1,e.stationId,Qt::UserRole+1);
+            cEq->setItemData(cEq->count()-1,text,Qt::ToolTipRole);
+        }
+        for(const auto &st:sites){
+            cStation->addItem(st.name,st.id);
+            cStation->setItemData(cStation->count()-1,st.id,Qt::ToolTipRole);
+        }
+        for(const auto &t:staff)if(t.active)cTech->addItem(t.name,t.id);
+        cEq->setCurrentIndex(qMax(0,cEq->findData(equipment)));
+        cStation->setCurrentIndex(qMax(0,cStation->findData(site)));
+        cTech->setCurrentIndex(qMax(0,cTech->findData(tech)));
+        return true;
+    }
     bool validate() {
         QString s = cSt->currentText(), err;
+        if(oracleMode && !refreshChoices()){
+            showMessage(this,QMessageBox::Warning,"Oracle",lookupError);return false;
+        }
         if (eTitle->text().trimmed().isEmpty())        err = "Enter a title for this intervention.";
+        else if (oracleMode && cEq->currentData().toString().isEmpty()) err="Select an existing equipment item.";
+        else if (oracleMode && cStation->currentData().toString().isEmpty()) err="Select an existing station.";
         else if (cTech->currentText().trimmed().isEmpty()
                  || cTech->currentIndex() <= 0
                  || (oracleMode && cTech->currentData().toInt() <= 0)) err = "Choose an active staff member for this intervention.";
@@ -1291,6 +1351,7 @@ void MainWindow::onAdd()
     // Keep Add available even before the schema is installed so the form can
     // be opened. Block the database write only after the user submits it.
     if (!allowMaintenanceWrite()) return;
+    d.copyChoices(eq,stations);
     Intervention it = d.result();
     QString error;
     if (databaseBacked) {
@@ -1311,6 +1372,7 @@ void MainWindow::onEdit()
     int k = idxOf(selId); if (k < 0) { showMessage(this, QMessageBox::Information, "Edit intervention", "Select an intervention first."); return; }
     InterventionDialog d(eq, stations, techs, &data[k], databaseBacked, this);
     if (d.exec() != QDialog::Accepted) return;
+    d.copyChoices(eq,stations);
     Intervention r = d.result();
     r.id = data[k].id;
     r.databaseId = data[k].databaseId;

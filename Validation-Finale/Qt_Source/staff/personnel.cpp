@@ -126,7 +126,7 @@ bool Personnel::genererIdentifiant()
 }
 
 // CREATE : an empty ID requests automatic allocation. Existing import IDs stay supported.
-bool Personnel::ajouter()
+bool Personnel::ajouter(bool ownTransaction)
 {
     erreur.clear();
 
@@ -147,24 +147,25 @@ bool Personnel::ajouter()
 
     const bool automatique = id.isEmpty();
     QSqlDatabase db = QSqlDatabase::database();
-    if (!db.transaction()) { erreur = "Could not start the staff transaction."; return false; }
+    if (ownTransaction && !db.transaction()) { erreur = "Could not start the staff transaction."; return false; }
     if (automatique) {
         QSqlQuery lock(db);
         if (!lock.exec("LOCK TABLE PERSONNEL IN EXCLUSIVE MODE") || !genererIdentifiant()) {
             if (erreur.isEmpty()) erreur = "Could not reserve a staff identifier.";
-            db.rollback(); return false;
+            if(ownTransaction) db.rollback();
+            return false;
         }
     }
     lierValeurs(query);
     bool ajoute = executer(query);
     if (ajoute) ajoute = StaffProfile::appendEvent(id, "Staff created", "Staff record created.", erreur);
-    if (ajoute && !db.commit()) { erreur = "Could not commit the staff record."; ajoute = false; }
-    if (!ajoute) { db.rollback(); if (automatique) id.clear(); }
+    if (ajoute && ownTransaction && !db.commit()) { erreur = "Could not commit the staff record."; ajoute = false; }
+    if (!ajoute) { if(ownTransaction) db.rollback(); if (automatique) id.clear(); }
     return ajoute;
 }
 
 // UPDATE : modifier le membre identifie par son ID_PERSONNEL.
-bool Personnel::modifier()
+bool Personnel::modifier(bool ownTransaction)
 {
     erreur.clear();
 
@@ -184,12 +185,12 @@ bool Personnel::modifier()
     }
 
     QSqlDatabase db = QSqlDatabase::database();
-    if (!db.transaction()) { erreur = "Could not start the staff transaction."; return false; }
+    if (ownTransaction && !db.transaction()) { erreur = "Could not start the staff transaction."; return false; }
     lierValeurs(query);
     bool changed = executer(query, true);
     if (changed) changed = StaffProfile::appendEvent(id, "Staff updated", "Staff record updated.", erreur);
-    if (changed && !db.commit()) { erreur = "Could not commit the staff record."; changed = false; }
-    if (!changed) db.rollback();
+    if (changed && ownTransaction && !db.commit()) { erreur = "Could not commit the staff record."; changed = false; }
+    if (!changed && ownTransaction) db.rollback();
     return changed;
 }
 
@@ -242,7 +243,8 @@ bool Personnel::supprimer(const QString &identifiant)
 }
 
 // READ : recuperer la liste des membres.
-QSqlQueryModel *Personnel::afficher(QObject *parent)
+QSqlQueryModel *Personnel::afficher(QObject *parent){return trier(Tri::Nom,Qt::AscendingOrder,parent);}
+QSqlQueryModel *Personnel::trier(Tri field,Qt::SortOrder order,QObject *parent)
 {
     erreur.clear();
 
@@ -255,7 +257,8 @@ QSqlQueryModel *Personnel::afficher(QObject *parent)
     if (!query.prepare(
             "SELECT ID_PERSONNEL, CIN, NOM, PRENOM, EMAIL, TELEPHONE, FONCTION, STATUT, "
             "DATE_ENTREE, DATE_DEBUT_INDISPONIBILITE, DATE_FIN_INDISPONIBILITE "
-            "FROM PERSONNEL ORDER BY ID_PERSONNEL")) {
+            "FROM PERSONNEL ORDER BY " + QString(field==Tri::Fonction?"FONCTION":field==Tri::Statut?"STATUT":field==Tri::DateEntree?"DATE_ENTREE":"NOM")
+            +(order==Qt::DescendingOrder?" DESC":" ASC")+", PRENOM,ID_PERSONNEL")) {
         erreur = query.lastError().text();
         return nullptr;
     }

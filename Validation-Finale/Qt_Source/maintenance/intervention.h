@@ -7,14 +7,14 @@
 
 // The existing Oracle table stores the code, title, planned/completion dates,
 // priority, status, description and report. Technician links use REALISER.
-// Equipment, station, planned end, actual start and checklist are not columns
+// Planned end, actual start and checklist are not columns
 // in the current schema and must not be presented as persisted data.
 struct Intervention {
     QString id;                 // Human-readable CODE stored in MAINTENANCE.
     qint64 databaseId = 0;      // Numeric ID_MAINTENANCE primary key.
-    QString equipId;            // Not persisted by the current MAINTENANCE schema.
-    QString stationId;          // Not persisted by the current MAINTENANCE schema.
-    QString stationName;        // Not persisted by the current MAINTENANCE schema.
+    QString equipId;
+    QString stationId;
+    QString stationName;
     QString title;
     QString tech;
     int technicianId = 0;
@@ -37,6 +37,7 @@ struct EquipmentChoice {
     QString location;
     QString status;
     int maintenanceIntervalDays = 0;
+    QString stationId;
 };
 
 struct StationChoice {

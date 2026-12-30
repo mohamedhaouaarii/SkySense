@@ -59,11 +59,13 @@ static int checkOracleReadOnly()
     return ok ? 0 : 2;
 }
 
+#include "planmail.h"
 int main(int argc, char *argv[])
 {
     QLocale::setDefault(QLocale(QLocale::English,QLocale::UnitedStates));
+    if(argc==2 && QByteArray(argv[1])=="--work-plan-delivery"){QCoreApplication worker(argc,argv);return PlanMail::backgroundMain();}
     QApplication app(argc, argv);
-    app.setApplicationName("SkySense Meriem Staff");
+    app.setApplicationName("SkySense");
     app.setApplicationDisplayName("SkySense");
     app.setOrganizationName("CoreVision");
     QSettings preferences;

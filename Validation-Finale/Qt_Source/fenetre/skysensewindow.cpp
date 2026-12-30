@@ -9,6 +9,7 @@
 #include "sidebar.h"
 #include "stationui.h"
 #include "staffui.h"
+#include "planmail.h"
 #include "staffdesign.h"
 #include "maintenanceui.h"
 #include "mainwindow.h"
@@ -629,6 +630,8 @@ void SkySenseWindow::setupLoginUi()
     profileCardAction->setDefaultWidget(profileCard);
     profileMenu->addAction(profileCardAction);
     profileMenu->addSeparator();
+    auto *plans=profileMenu->addAction("Daily reports");
+    connect(plans,&QAction::triggered,this,[this]{PlanMail::show(this);});
     auto *manageLogins=profileMenu->addAction("Manage manager accounts");
     manageLogins->setObjectName("manageManagerAccounts");
     connect(profileMenu,&QMenu::aboutToShow,this,[manageLogins]{manageLogins->setVisible(AppSession::isAdministrator());});
@@ -837,6 +840,7 @@ void SkySenseWindow::setupLoginUi()
         for (auto *button:workspaceSidebar->findChildren<QPushButton*>())
             if (button->property("nav").toBool()) button->setEnabled(AppSession::canOpen(button->text()));
         refreshStaffSession(staffPage);
+        if(AppSession::isAdministrator()) PlanMail::resumeBackground();
         if (auto *profileName = workspacePage->findChild<QLabel *>("workspaceProfileName"))
             profileName->setText(AppSession::displayName());
         if (auto *profileRole = workspacePage->findChild<QLabel *>("workspaceProfileRole"))

@@ -50,12 +50,14 @@ public:
     void setDateFinIndisponibilite(const QDate &v) { finIndisponibilite = v; }
 
     // Fonctionnalites CRUD
-    bool ajouter();
-    bool modifier();
+    bool ajouter(bool ownTransaction = true);
+    bool modifier(bool ownTransaction = true);
     bool supprimer(const QString &identifiant);
 
     // Retourne nullptr en cas d'erreur.
     // Fournir un parent pour gerer la memoire du modele.
+    enum class Tri { Nom, Fonction, Statut, DateEntree };
+    QSqlQueryModel *trier(Tri field, Qt::SortOrder order=Qt::AscendingOrder,QObject *parent=nullptr);
     QSqlQueryModel *afficher(QObject *parent = nullptr);
 
 private:

@@ -14,12 +14,10 @@ struct StationRecord {
     int availability = 0;
     QString status;
     QString lastUpdate;
+    int availableCount = 0;
 };
 
-// Etat d'un equipement rattache a une station (lecture seule, aucune colonne ajoutee en base).
-// Rattachement : STATION -GERER- PERSONNEL -SUIVRE- EQUIPEMENT.
-// Un equipement est "disponible" quand son STATUT Oracle est Online (meme regle que la disponibilite
-// de la page Stations), sinon "non disponible".
+// Un appareil est disponible si en ligne et affecte a sa station.
 struct EquipmentStateRecord {
     QString stationId;
     QString equipmentId;
@@ -35,11 +33,10 @@ class StationModel final {
 public:
     // Equipements de toutes les stations avec leur etat (disponible / non disponible).
     bool etatEquipements(QVector<EquipmentStateRecord> *records, QString *error = nullptr) const;
-    // Affecte l'etat d'un equipement : disponible -> STATUT 'Online', non disponible -> 'Offline'
-    // (colonnes existantes de EQUIPEMENT, aucun changement de schema).
+    // Modifier la disponibilite sans falsifier le signal du capteur.
     bool modifierEtatEquipement(const QString &equipmentId, bool available,
                                 QString *error = nullptr) const;
-    // Regles automatiques : un equipement Online passe en 'Offline' (non disponible) si
+    // Regles automatiques : un equipement en service devient indisponible (non disponible) si
     //  - stationHorsLigne : une station qui le concerne est Offline ;
     //  - miseAJourAncienne : sa DATE_DERNIERE_MAJ est absente ou plus vieille que 'jours' jours.
     // changed recoit le nombre d'equipements modifies.

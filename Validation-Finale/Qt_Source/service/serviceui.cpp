@@ -1,3 +1,4 @@
+#include <QMenu>
 #include "apptheme.h"
 #include "serviceui.h"
 #include "connection.h"
@@ -204,6 +205,10 @@ QComboBox *selector(const QStringList &values)
 class AssigneePicker final : public QScrollArea {
     QVBoxLayout *rows=nullptr;
     QList<QCheckBox *> boxes;
+    QVector<int> pending;
+    QStringList lastRows;
+    QLabel *notice=nullptr;
+    bool firstLoad=true;
 public:
     explicit AssigneePicker(QWidget *parent=nullptr):QScrollArea(parent) {
         setObjectName("assigneePicker"); setWidgetResizable(true); setFixedHeight(122); setMinimumWidth(118);
@@ -211,25 +216,80 @@ public:
         setStyleSheet("QScrollArea#assigneePicker{background:white;border:1px solid #c9def7;border-radius:10px;} QScrollArea#assigneePicker QWidget#assigneeRows{background:white;} QScrollArea#assigneePicker QCheckBox{padding:3px 4px;color:#091b40;}");
         auto *content=new QWidget; content->setObjectName("assigneeRows");
         rows=new QVBoxLayout(content); rows->setContentsMargins(10,6,10,6); rows->setSpacing(2); rows->addStretch();
+        notice=new QLabel(content);
+        notice->setWordWrap(true);
+        notice->setStyleSheet("color:#9a4217;background:#fff5e6;padding:4px;");
+        notice->hide();rows->insertWidget(0,notice);
         setWidget(content);
+        auto *timer=new QTimer(this);
+        connect(timer,&QTimer::timeout,this,[this]{if(isVisible()) refreshPeople();});
+        timer->start(1000);
     }
-    void addPerson(int id,const QString &name) {
-        auto *box=new QCheckBox(name); box->setProperty("personId",id); box->setCursor(Qt::PointingHandCursor);
-        boxes.append(box); rows->insertWidget(rows->count()-1,box);
+    void initialize(const ServiceRecord *existing){
+        if(existing){
+            pending=existing->personnelIds;
+            if(pending.isEmpty() && existing->personnelId>0)pending.append(existing->personnelId);
+        }
+        refreshPeople();
+    }
+    QString refreshPeople(){
+        QVector<ServicePerson> people;
+        QString error;
+        if(!ServiceModel().loadPersonnel(people,&error)){
+            notice->setText("Staff list unavailable. Retrying…");
+            notice->setToolTip(error);
+            notice->show();
+            return "Cannot verify the staff list. Check the Oracle connection.";
+        }
+        const auto selected=firstLoad?pending:checkedIds();
+        QHash<QString,int> counts;
+        QSet<int> active;
+        QStringList keys;
+        for(const auto &person:people){
+            if(!person.active || person.name.isEmpty())continue;
+            active.insert(person.id);
+            ++counts[person.name.toCaseFolded()];
+            keys<<QString::number(person.id)+":"+person.name;
+        }
+        for(int id:selected)if(!active.contains(id))keys<<"missing:"+QString::number(id);
+        if(firstLoad || keys!=lastRows){
+            const int scroll=verticalScrollBar()->value();
+            for(auto *box:boxes){rows->removeWidget(box);delete box;}
+            boxes.clear();
+            auto add=[&](int id,const QString &name,const QString &label){
+                auto *box=new QCheckBox(label);
+                box->setProperty("personId",id);
+                box->setProperty("personName",name);
+                box->setToolTip(label);
+                box->setCursor(Qt::PointingHandCursor);
+                box->setChecked(selected.contains(id));
+                boxes.append(box);rows->insertWidget(rows->count()-1,box);
+            };
+            for(const auto &person:people){
+                if(!active.contains(person.id))continue;
+                QString label=person.name;
+                if(counts.value(label.toCaseFolded())>1)label+=QString(" (ID %1)").arg(person.id);
+                add(person.id,person.name,label);
+            }
+            for(int id:selected)if(!active.contains(id))
+                add(id,{},QString("ID %1 — inactive or removed. Uncheck to replace.").arg(id));
+            lastRows=keys;firstLoad=false;
+            verticalScrollBar()->setValue(scroll);
+        }
+        notice->setToolTip({});
+        notice->setText("No active staff. Add or activate a member in Staff.");
+        notice->setVisible(active.isEmpty());
+        for(int id:selected)if(!active.contains(id))
+            return "An assignee is inactive or no longer exists. Uncheck that entry and select active staff.";
+        return selected.isEmpty()?QStringLiteral("Assignee: select at least one active staff member."):QString();
     }
     QVector<int> checkedIds() const {
         QVector<int> ids; for(const QCheckBox *box:boxes) if(box->isChecked()) ids.append(box->property("personId").toInt());
         return ids;
     }
     QStringList checkedNames() const {
-        QStringList names; for(const QCheckBox *box:boxes) if(box->isChecked()) names.append(box->text());
+        QStringList names; for(const QCheckBox *box:boxes) if(box->isChecked()) names.append(box->property("personName").toString());
         return names;
-    }
-    void setCheckedIds(const QVector<int> &ids) {
-        for(QCheckBox *box:boxes) box->setChecked(ids.contains(box->property("personId").toInt()));
-    }
-    void setCheckedNames(const QStringList &names) {
-        for(QCheckBox *box:boxes) box->setChecked(names.contains(box->text(),Qt::CaseInsensitive));
     }
 };
 
@@ -391,10 +451,8 @@ QWidget *metricCard(const QString &title,const QString &value,const QString &tot
 
 QVector<ServiceRecord> serviceRecords;
 
-struct ServiceStationChoice { int id=0; QString code,name; };
-struct ServicePersonChoice { int id=0; QString name; };
 QVector<ServiceStationChoice> serviceStationChoices;
-QVector<ServicePersonChoice> servicePersonChoices;
+
 int minutesBetween(const QString &from,const QString &to);
 
 
@@ -501,21 +559,13 @@ QString serviceLoadError;   // filled when the Oracle SELECT fails (shown once o
 // Charge Services depuis Oracle sans créer de lignes de démonstration.
 void initialiseServiceData()
 {
-    // Le schema Oracle courant ne stocke pas le lien SERVICE-STATION.
-    // Ne pas afficher de stations fictives ou de lignes de démonstration.
     serviceStationChoices.clear();
-    servicePersonChoices.clear();
     serviceRecords.clear(); serviceLoadError.clear();
     const QSqlDatabase db=Connection::createInstance().database();
     if(db.isOpen()) {
-        QVector<ServicePersonChoice> databasePeople;
-        QVector<ServicePerson> loadedPeople;
-        if(ServiceModel().loadPersonnel(loadedPeople,&serviceLoadError))
-            for(const ServicePerson &person:loadedPeople)
-                if(person.active && !person.name.trimmed().isEmpty()) databasePeople.append({person.id,person.name});
-        servicePersonChoices=databasePeople;
         QVector<ServiceRecord> loaded;
         QString loadError;
+        ServiceModel().loadStations(serviceStationChoices,&serviceLoadError);
         if(ServiceModel().loadAll(loaded,&loadError)) serviceRecords=loaded;
         else if(serviceLoadError.isEmpty()) serviceLoadError=loadError;
         return;
@@ -1260,20 +1310,29 @@ protected:
 };
 
 class StationMapCanvas final : public QWidget {
-    struct GeoStation { const char *code; const char *name; double lat; double lon; };
-    static const QVector<GeoStation> &stations() {
-        static const QVector<GeoStation> values{{"ALP-03","Ain Draham",36.7763,8.6886},{"COA-01","Hammamet",36.4000,10.6167},{"FOR-12","Sousse",35.8256,10.6411},{"VAL-07","Tunis",36.8065,10.1815},{"DES-05","Tozeur",33.9197,8.1335}};
-        return values;
-    }
-    // Only stations that really have at least one service record appear on the map.
-    QVector<GeoStation> activeStations() const {
-        QVector<GeoStation> result;
-        for(const auto &station:stations()) {
-            bool hasRecord=false;
-            for(const auto &record:records) if(record.stationCode==QLatin1String(station.code)) { hasRecord=true; break; }
-            if(hasRecord) result.append(station);
+    struct GeoStation { QString code,name; double lat,lon; };
+    QVector<GeoStation> points;
+    void rebuildMarkers(){
+        static const QHash<QString,QPointF> cities{
+#include "servicecities.inc"
+        };
+        auto location=[](QString place){
+            place=place.toLower().normalized(QString::NormalizationForm_D);
+            place.remove(QRegularExpression("[^a-z]"));
+            return cities.value(place);
+        };
+        points.clear();
+        QSet<QString> linked;
+        for(const auto &r:records) linked.insert(r.stationCode);
+        QStringList missing;
+        for(const auto &st:serviceStationChoices){
+            if(!linked.contains(st.code)) continue;
+            QPointF pos=location(st.city);
+            if(pos.isNull()) pos=location(st.region);
+            if(pos.isNull()){missing.append(st.name);continue;}
+            points.append(GeoStation{st.code,st.name,pos.x(),pos.y()});
         }
-        return result;
+        setToolTip(missing.isEmpty()?QString():tr("Location unavailable: %1").arg(missing.join(", ")));
     }
     QNetworkAccessManager network;
     QHash<QString,QPixmap> tiles;
@@ -1325,17 +1384,18 @@ class StationMapCanvas final : public QWidget {
     }
 public:
     explicit StationMapCanvas(QVector<ServiceRecord> r,QWidget *parent=nullptr):QWidget(parent),network(this),records(std::move(r)){
+        rebuildMarkers();
         setMinimumSize(700,430);setMouseTracking(true);setCursor(Qt::OpenHandCursor);
         pulseTimer.setInterval(40);
         connect(&pulseTimer,&QTimer::timeout,this,[this](){pulsePhase+=0.025;if(pulsePhase>=1.0)pulsePhase-=1.0;update();});
     }
-    void setRecords(const QVector<ServiceRecord> &r){records=r;update();}
+    void setRecords(const QVector<ServiceRecord> &r){records=r;rebuildMarkers();update();}
     void setCompact(bool value){compact=value;if(value)setMinimumSize(360,300);}
     // Selected service: highlight its station and glide the map to it (empty code = back to the Tunisia view).
     void focusStation(const QString &code){
         if(code==highlightCode) return;   // same station (or still nothing selected): nothing to animate
         highlightCode=code; double lat=35.7,lon=9.7; int targetZoom=6;
-        for(const auto &st:stations()) if(code==QLatin1String(st.code)){lat=st.lat;lon=st.lon;targetZoom=8;}
+        for(const auto &st:points) if(code==st.code){lat=st.lat;lon=st.lon;targetZoom=8;}
         if(flight){flight->stop();}
         flight=new QVariantAnimation(this); flight->setDuration(750); flight->setEasingCurve(QEasingCurve::InOutCubic);
         const double fromLat=centerLat,fromLon=centerLon; zoom=targetZoom; failed.clear();
@@ -1375,30 +1435,41 @@ protected:
             if(tiles.contains(key)) p.drawPixmap(target,tiles.value(key),QRectF(0,0,256,256));
             else { p.fillRect(target,QColor("#dce6eb")); fetchTile(key,wrappedX,ty); }
         }
-        const QVector<GeoStation> shown=activeStations();
+        auto shown=points;
+        std::stable_partition(shown.begin(),shown.end(),[this](const auto &st){return st.code!=highlightCode;});
+        QVector<QRectF> labels;
         for(const auto &station:shown) {
             const QPointF at=stationScreenPosition(station);
             if(!QRectF(rect()).adjusted(-30,-30,30,30).contains(at)) continue;
             QColor fill("#0785ff");
-            for(const auto &record:records) if(record.stationCode==QLatin1String(station.code)) {
+            for(const auto &record:records) if(record.stationCode==station.code) {
                 if(record.status=="Overdue") fill=QColor("#e14d5b");
                 else if(record.status=="In Progress"&&fill!=QColor("#e14d5b")) fill=QColor("#24a6d8");
             }
-            const bool selectedStation=!highlightCode.isEmpty()&&highlightCode==QLatin1String(station.code);
+            const bool selectedStation=!highlightCode.isEmpty()&&highlightCode==station.code;
             { const qreal ring=(selectedStation?10.0:8.0)+(selectedStation?26.0:16.0)*pulsePhase; QColor rc=selectedStation?QColor("#ff9f1c"):fill; rc.setAlpha(int(170*(1.0-pulsePhase)));
               p.setPen(QPen(rc,2)); p.setBrush(Qt::NoBrush); p.drawEllipse(at,ring,ring); }
             p.setPen(QPen(Qt::white,2)); p.setBrush(selectedStation?QColor("#ff9f1c"):fill); p.drawEllipse(at,selectedStation?11:8,selectedStation?11:8);
             const QRectF label(at.x()+10,at.y()-14,142,24);
+            if(!selectedStation && (std::any_of(labels.begin(),labels.end(),[&](const QRectF &other){return label.intersects(other);})
+                || std::any_of(points.begin(),points.end(),[&](const GeoStation &other){return other.code!=station.code && label.adjusted(-7,-7,7,7).contains(stationScreenPosition(other));}))) continue;
+            labels.append(label);
             p.setPen(Qt::NoPen); p.setBrush(QColor(255,255,255,230)); p.drawRoundedRect(label,4,4);
             p.setPen(QColor("#233746")); p.setFont(QFont("Segoe UI",8,QFont::DemiBold));
-            p.drawText(label.adjusted(5,0,-3,0),Qt::AlignLeft|Qt::AlignVCenter,QString::fromLatin1(station.code)+" • "+QString::fromLatin1(station.name));
+            p.drawText(label.adjusted(5,0,-3,0),Qt::AlignLeft|Qt::AlignVCenter,p.fontMetrics().elidedText(station.name,Qt::ElideRight,132));
         }
     }
     void mousePressEvent(QMouseEvent *e) override {if(e->button()==Qt::LeftButton){lastMouse=e->pos();dragging=false;setCursor(Qt::ClosedHandCursor);}}
     void mouseMoveEvent(QMouseEvent *e) override {if(e->buttons()&Qt::LeftButton){const QPoint delta=e->pos()-lastMouse;if(delta.manhattanLength()>2)dragging=true;if(dragging){const QPointF world=toWorld(centerLat,centerLon,zoom)-QPointF(delta.x(),delta.y());setCenterFromWorld(world);}lastMouse=e->pos();}}
     void mouseReleaseEvent(QMouseEvent *e) override {
         if(e->button()!=Qt::LeftButton)return;
-        if(!dragging) for(const auto &station:activeStations()) if(QLineF(e->position(),stationScreenPosition(station)).length()<22) {if(stationActivated)stationActivated(QString::fromLatin1(station.code),QString::fromLatin1(station.name));break;}
+        if(!dragging && stationActivated){
+            QMenu nearby(this);
+            for(const auto &st:points) if(QLineF(e->position(),stationScreenPosition(st)).length()<22)
+                nearby.addAction(st.name+" ("+st.code+")",[this,st]{stationActivated(st.code,st.name);});
+            if(nearby.actions().size()==1) nearby.actions().first()->trigger();
+            else if(!nearby.isEmpty()) nearby.exec(e->globalPosition().toPoint());
+        }
         dragging=false;setCursor(Qt::OpenHandCursor);
     }
     void wheelEvent(QWheelEvent *e) override {if(compact&&!(e->modifiers()&Qt::ControlModifier)){e->ignore();return;}zoomBy(e->angleDelta().y()>0?1:-1);e->accept();}
@@ -1427,7 +1498,7 @@ public:
 class StationMapDialog final : public QDialog {
 public:
     explicit StationMapDialog(QWidget *parent):QDialog(parent) {
-        setWindowTitle("Station map — OpenStreetMap"); resize(1100,680); setMinimumSize(850,560);
+        setWindowTitle("Station map — Approximate city or region centres (GeoNames)"); resize(1100,680); setMinimumSize(850,560);
         auto *layout=new QVBoxLayout(this); layout->setContentsMargins(12,12,12,10); layout->setSpacing(8);
         auto *map=new StationMapCanvas(serviceRecords,this);
         auto *status=text("Loading OpenStreetMap background…","smallMuted");
@@ -1702,6 +1773,36 @@ class AddServiceDialog final : public QDialog {
     QList<QCheckBox *> checklistChecks;
     QPushButton *addChecklistButton=nullptr;
     bool editingMode=false;
+    bool stationRequired=true;
+    QVector<ServiceStationChoice> choices;
+    QString refreshStations(){
+        QVector<ServiceStationChoice> fresh;
+        QString error;
+        if(!ServiceModel().loadStations(fresh,&error)){
+            stationCombo->setEnabled(false);
+            stationCombo->setToolTip(error);
+            return error.isEmpty()?tr("Stations unavailable."):error;
+        }
+        stationCombo->setEnabled(true);
+        stationCombo->setToolTip(QString());
+        serviceStationChoices=fresh;
+        if(fresh!=choices){
+            const QSignalBlocker blocker(stationCombo);
+            const auto id=stationCombo->currentData().toString();
+            choices=fresh;
+            stationCombo->clear();
+            stationCombo->addItem("Select station");
+            for(const auto &st:choices){
+                stationCombo->addItem(st.name+" — "+st.city,st.code);
+                const int i=stationCombo->count()-1;
+                stationCombo->setItemData(i,st.name,Qt::UserRole+1);
+                stationCombo->setItemData(i,st.code,Qt::ToolTipRole);
+            }
+            stationCombo->setCurrentIndex(qMax(0,stationCombo->findData(id)));
+            if(stationCodePreview) updateSummary();
+        }
+        return {};
+    }
     bool deleteRequestedFlag=false;
 public:
     explicit AddServiceDialog(QWidget *parent=nullptr,const ServiceRecord *existing=nullptr):QDialog(parent),editingMode(existing!=nullptr) {
@@ -1786,18 +1887,16 @@ public:
         }
         typeCombo=selector({"Maintenance","Calibration","Inspection","Repair","Connectivity","Software"});
         stationCombo=selector({"Select station"});
-        for(const auto &station:serviceStationChoices) {
-            stationCombo->addItem(station.code+" — "+station.name);
-            const int index=stationCombo->count()-1;
-            stationCombo->setItemData(index,station.code,Qt::UserRole);
-            stationCombo->setItemData(index,station.name,Qt::UserRole+1);
-            stationCombo->setItemData(index,station.id,Qt::UserRole+2);
-        }
-        stationCombo->setItemText(0,"Station link is not in the current Oracle table");
-        stationCombo->setEnabled(false);
-        stationCombo->setToolTip("SERVICE has no station ID column in the current database. This association cannot be saved.");
+        stationCombo->setObjectName("serviceStation");
+        stationRequired=!existing || !existing->stationCode.isEmpty();
+        refreshStations();
+        auto *stationTimer=new QTimer(this);
+        connect(stationTimer,&QTimer::timeout,this,[this]{
+            if(isVisible() && !stationCombo->view()->isVisible()) refreshStations();
+        });
+        stationTimer->start(1000);
         assigneeCombo=new AssigneePicker;   // one service can have several assignees
-        for(const auto &person:servicePersonChoices) assigneeCombo->addPerson(person.id,person.name);
+        assigneeCombo->initialize(existing);
         dateEdit=new QDateEdit(QDate::currentDate()); dateEdit->setDisplayFormat("MMM dd, yyyy"); dateEdit->setCalendarPopup(true); dateEdit->setFixedHeight(48);
         startEdit=new QTimeEdit(QTime(8,0)); startEdit->setDisplayFormat("HH:mm"); startEdit->setFixedHeight(48);
         endEdit=new QTimeEdit(QTime(10,0)); endEdit->setDisplayFormat("HH:mm"); endEdit->setFixedHeight(48);
@@ -1814,13 +1913,6 @@ public:
             titleEdit->setText(cleanServiceTitle(existing->title));
             typeCombo->setCurrentText(existing->type);
             for(int i=1;i<stationCombo->count();++i) if(stationCombo->itemData(i,Qt::UserRole).toString()==existing->stationCode) stationCombo->setCurrentIndex(i);
-            {
-                QVector<int> ids=existing->personnelIds;
-                if(ids.isEmpty() && existing->personnelId>0) ids.append(existing->personnelId);
-                // staff are matched by NAME (ids of older services may not match the Staff page)
-                if(!existing->assigneeList().isEmpty()) assigneeCombo->setCheckedNames(existing->assigneeList());
-                else assigneeCombo->setCheckedIds(ids);
-            }
             const QDate savedDate=QDate::fromString(existing->date,"MMM dd, yyyy"); if(savedDate.isValid()) dateEdit->setDate(savedDate);
             const QTime savedStart=QTime::fromString(existing->startTime,"HH:mm"); if(savedStart.isValid()) startEdit->setTime(savedStart);
             const QTime savedEnd=QTime::fromString(existing->endTime,"HH:mm"); if(savedEnd.isValid()) endEdit->setTime(savedEnd);
@@ -1889,7 +1981,7 @@ public:
             descriptionCount->setText(QString("%1/500").arg(value.size()));
         });
 
-        cardLayout->addWidget(text("The current Oracle SERVICE table does not include station links or checklist columns. Only saved database fields are editable here.","dialogSubtitle"));
+        cardLayout->addWidget(text("Select the station and staff responsible for this service.","dialogSubtitle"));
         scroll->setWidget(card);
 
         if(editingMode) {
@@ -1960,7 +2052,7 @@ public:
         record.type=typeCombo->currentText();
         record.stationCode=stationCombo->currentData(Qt::UserRole).toString();
         record.stationName=stationCombo->currentData(Qt::UserRole+1).toString();
-        record.stationId=stationCombo->currentData(Qt::UserRole+2).toInt();
+
         record.assignee=assigneeCombo->checkedNames().join(", ");
         record.personnelIds=assigneeCombo->checkedIds();
         record.personnelId=record.personnelIds.isEmpty()?0:record.personnelIds.first();
@@ -2029,7 +2121,11 @@ private:
         QStringList problems; QWidget *firstInvalid=nullptr;
         auto flag=[&](const QString &message,QWidget *field) { problems<<message; if(!firstInvalid) firstInvalid=field; };
         if(!isValidServiceTitle(cleanServiceTitle(titleEdit->text()).trimmed())) flag("Title: type a title with at least 3 letters (no numbers or special characters).",titleEdit);
-        if(assigneeCombo->checkedIds().isEmpty()) flag("Assignee: select at least one staff member.",assigneeCombo);
+        const auto stationError=refreshStations();
+        if(!stationError.isEmpty()) flag(stationError,stationCombo);
+        else if(stationRequired && stationCombo->currentIndex()<=0) flag("Select an existing station.",stationCombo);
+        const auto staffError=assigneeCombo->refreshPeople();
+        if(!staffError.isEmpty()) flag(staffError,assigneeCombo);
         if(priceSpin->value()<=0.0) flag("Price: type a price greater than 0 DT.",priceSpin);
         if(!problems.isEmpty()) {
             QMessageBox::warning(this,"Please complete the form",QString("This service cannot be saved yet:\n\n• %1").arg(problems.join("\n• ")));
@@ -2389,7 +2485,25 @@ public:
         auto *filtersWidget=new QWidget; introWidgets.append(filtersWidget); auto *filters=new QHBoxLayout(filtersWidget); filters->setContentsMargins(0,0,0,0); filters->setSpacing(10); filterSearch=search("Search by assignee..."); filters->addWidget(filterSearch,1);
         filterType=selector({"All Types","Maintenance","Calibration","Inspection","Repair","Connectivity","Software"});
         filterPriority=selector({"All Priorities","High","Medium","Low"});
-        filterStation=selector({"All Stations"}); for(const auto &st:serviceStationChoices) filterStation->addItem(st.code+" — "+st.name,st.code);
+        filterStation=selector({"All Stations"});
+        auto syncStations=[this,previous=QVector<ServiceStationChoice>()]() mutable {
+            if(previous==serviceStationChoices) return;
+            previous=serviceStationChoices;
+            QSignalBlocker block(filterStation);
+            const QString id=filterStation->currentData().toString();
+            filterStation->clear();
+            filterStation->addItem("All Stations");
+            for(const auto &st:previous) filterStation->addItem(st.name,st.code);
+            filterStation->setCurrentIndex(qMax(0,filterStation->findData(id)));
+            if(summaryMap) summaryMap->setRecords(serviceRecords);
+        };
+        syncStations();
+        auto *stationTimer=new QTimer(this);
+        connect(stationTimer,&QTimer::timeout,this,[this,syncStations]() mutable {
+            if(!isVisible() || filterStation->view()->isVisible() || QApplication::activeModalWidget()) return;
+            if(ServiceModel().loadStations(serviceStationChoices)) syncStations();
+        });
+        stationTimer->start(1000);
         for(QComboBox *combo:{filterType,filterPriority,filterStation}) { combo->setMinimumWidth(150); filters->addWidget(combo); }
         auto *clear=button("Clear",""); clear->setProperty("link",true); filters->addWidget(clear); body->addWidget(filtersWidget);
         serviceTable=new ServiceTable; body->addWidget(serviceTable);
@@ -2431,7 +2545,7 @@ public:
             auto *mapHead=new QHBoxLayout; mapHead->setSpacing(10);
             auto *mapCopy=new QVBoxLayout; mapCopy->setSpacing(1);
             mapCopy->addWidget(text("Station map","detailTitle"));
-            mapCopy->addWidget(text("Select a service to fly to its station. Click a station to see its services.","smallMuted"));
+            mapCopy->addWidget(text("Service stations • Approximate city or region centres (GeoNames)","smallMuted"));
             mapHead->addLayout(mapCopy,1);
             auto *zoomOut=button("Zoom −","",false), *zoomIn=button("Zoom +","",false), *tunisia=button("Tunisia view","",false), *retryMap=button("Retry loading","",false), *fullMap=button("Open full map","pin",false);
             for(QWidget *w:{static_cast<QWidget *>(zoomOut),static_cast<QWidget *>(zoomIn),static_cast<QWidget *>(tunisia),static_cast<QWidget *>(retryMap),static_cast<QWidget *>(fullMap)}) mapHead->addWidget(w);
@@ -2443,7 +2557,7 @@ public:
             mv->addWidget(summaryMap,1); mv->addWidget(mapStatus);
             connect(zoomIn,&QPushButton::clicked,summaryMap,[this](){summaryMap->zoomBy(1);});
             connect(zoomOut,&QPushButton::clicked,summaryMap,[this](){summaryMap->zoomBy(-1);});
-            connect(tunisia,&QPushButton::clicked,summaryMap,[this](){summaryMap->focusStation(QString());});
+            connect(tunisia,&QPushButton::clicked,summaryMap,[this](){summaryMap->showTunisia();});
             connect(retryMap,&QPushButton::clicked,summaryMap,[this,mapStatus](){mapStatus->setText("Loading OpenStreetMap background…");summaryMap->retryTiles();});
             connect(fullMap,&QPushButton::clicked,this,[this](){StationMapDialog dialog(window());dialog.exec();});
             healthBox->addWidget(mapPanel);

@@ -7,6 +7,7 @@
 #include "stationui.h"
 
 #include <QApplication>
+#include <QProgressBar>
 #include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
@@ -304,6 +305,7 @@ class StationBarChart final : public QWidget {
     QString suffix;
 
 public:
+    void refreshCounts(QVector<int> counts,int maximum){values=std::move(counts);scaleMaximum=qMax(1,maximum);update();}
     StationBarChart(QStringList categoryLabels, QVector<int> categoryValues, int maximum,
                     QString valueSuffix, QVector<QColor> barColors)
         : labels(std::move(categoryLabels)), values(std::move(categoryValues)),
@@ -380,120 +382,6 @@ protected:
             painter.drawText(QRectF(left + slotWidth * index, bottom + 7,
                                     slotWidth, height() - bottom - 8),
                              Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, labels[index]);
-            painter.setFont(valueFont);
-        }
-    }
-};
-
-class RegionalStationAvailabilityChart final : public QWidget {
-    QStringList labels;
-    QStringList equipmentCounts;
-    QVector<int> availableValues;
-    QVector<int> unavailableValues;
-
-public:
-    RegionalStationAvailabilityChart(QStringList regionLabels, QVector<int> available,
-                                     QVector<int> unavailable, QStringList counts)
-        : labels(std::move(regionLabels)), equipmentCounts(std::move(counts)),
-          availableValues(std::move(available)),
-          unavailableValues(std::move(unavailable)) {
-        setMinimumHeight(240);
-        setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-        setAttribute(Qt::WA_TranslucentBackground);
-    }
-
-protected:
-    void paintEvent(QPaintEvent *) override {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setRenderHint(QPainter::TextAntialiasing);
-
-        const qreal left = 38;
-        const qreal right = width() - 12;
-        const qreal top = 52;
-        const qreal bottom = height() - 72;
-        const qreal plotHeight = bottom - top;
-        const qreal plotWidth = right - left;
-        if (plotHeight <= 0 || plotWidth <= 0)
-            return;
-
-        const QColor availableColor("#00bd70");
-        const QColor unavailableColor("#fa354b");
-        QFont legendFont = painter.font();
-        legendFont.setPointSize(8);
-        painter.setFont(legendFont);
-        painter.setPen(AppTheme::pen(painter, Qt::NoPen));
-        painter.setBrush(AppTheme::brush(painter, availableColor));
-        painter.drawRoundedRect(QRectF(left, 13, 11, 11), 2, 2);
-        painter.setPen(AppTheme::pen(painter, QColor("#52688e")));
-        painter.drawText(QRectF(left + 16, 9, 84, 19), Qt::AlignLeft | Qt::AlignVCenter,
-                         QString::fromUtf8("Disponible"));
-        painter.setPen(AppTheme::pen(painter, Qt::NoPen));
-        painter.setBrush(AppTheme::brush(painter, unavailableColor));
-        painter.drawRoundedRect(QRectF(left + 112, 13, 11, 11), 2, 2);
-        painter.setPen(AppTheme::pen(painter, QColor("#52688e")));
-        painter.drawText(QRectF(left + 128, 9, 125, 19), Qt::AlignLeft | Qt::AlignVCenter,
-                         QString::fromUtf8("Non disponible"));
-
-        QFont axisFont = painter.font();
-        axisFont.setPointSize(8);
-        painter.setFont(axisFont);
-        for (int tick = 0; tick <= 4; ++tick) {
-            const int value = tick * 25;
-            const qreal y = bottom - plotHeight * value / 100.0;
-            painter.setPen(AppTheme::pen(painter, QPen(QColor("#e2eaf4"), 1)));
-            painter.drawLine(QPointF(left, y), QPointF(right, y));
-            painter.setPen(AppTheme::pen(painter, QColor("#63779b")));
-            painter.drawText(QRectF(0, y - 8, left - 6, 16), Qt::AlignRight | Qt::AlignVCenter,
-                             QString::number(value) + "%");
-        }
-
-        if (labels.isEmpty()) {
-            painter.setPen(AppTheme::pen(painter, QColor("#63779b")));
-            painter.drawText(rect(), Qt::AlignCenter, "No equipment data for these regions");
-            return;
-        }
-
-        const qreal slotWidth = plotWidth / labels.size();
-        const qreal barWidth = qMin(23.0, slotWidth * 0.28);
-        QFont valueFont = painter.font();
-        valueFont.setBold(true);
-        valueFont.setPointSize(8);
-        painter.setFont(valueFont);
-        for (int index = 0; index < labels.size(); ++index) {
-            const int values[] = {availableValues.value(index), unavailableValues.value(index)};
-            const QColor colors[] = {availableColor, unavailableColor};
-            for (int series = 0; series < 2; ++series) {
-                const int value = qBound(0, values[series], 100);
-                const qreal barHeight = plotHeight * value / 100.0;
-                const qreal centerX = left + slotWidth * (index + 0.5) +
-                                      (series == 0 ? -barWidth / 2 - 2 : barWidth / 2 + 2);
-                const QRectF barRect(centerX - barWidth / 2, bottom - barHeight,
-                                     barWidth, barHeight);
-                painter.setPen(AppTheme::pen(painter, Qt::NoPen));
-                painter.setBrush(AppTheme::brush(painter, colors[series]));
-                if (barHeight > 0)
-                    painter.drawRoundedRect(barRect, 4, 4);
-                painter.setPen(AppTheme::pen(painter, QColor("#26365e")));
-                painter.drawText(QRectF(centerX - slotWidth / 2, qMax(top, bottom - barHeight - 19),
-                                        slotWidth, 17), Qt::AlignCenter,
-                                 QString::number(value) + "%");
-            }
-
-            QFont labelFont = painter.font();
-            labelFont.setBold(false);
-            labelFont.setPointSize(8);
-            painter.setFont(labelFont);
-            painter.setPen(AppTheme::pen(painter, QColor("#52688e")));
-            const QRectF regionRect(left + slotWidth * index, bottom + 4, slotWidth, 34);
-            painter.drawText(regionRect, Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap,
-                             labels[index]);
-            QFont countFont = painter.font();
-            countFont.setPointSize(7);
-            painter.setFont(countFont);
-            painter.drawText(QRectF(left + slotWidth * index, bottom + 39,
-                                    slotWidth, 18), Qt::AlignHCenter | Qt::AlignVCenter,
-                             equipmentCounts.value(index));
             painter.setFont(valueFont);
         }
     }
@@ -642,7 +530,7 @@ public:
             bool changed=latest.size()!=stations.size();
             for(int i=0;!changed && i<latest.size();++i) {
                 const auto &a=stations.at(i), &b=latest.at(i);
-                changed=a.id!=b.id || a.availability!=b.availability || a.equipment!=b.equipment ||
+                changed=a.id!=b.id || a.availableCount!=b.availableCount || a.availability!=b.availability || a.equipment!=b.equipment ||
                         a.status!=b.status || a.name!=b.name || a.type!=b.type || a.cityRegion!=b.cityRegion;
             }
             if(changed) {
@@ -762,7 +650,7 @@ public:
         metrics->addWidget(offlineMetric, 1);
         for (QWidget *metric : {onlineMetric, offlineMetric})
             pulseGlyphs.append(static_cast<StationMetricGlyph *>(metric->layout()->itemAt(0)->widget()));
-        metrics->addWidget(metricCard("Average Availability", "0%", "of the network", "Based on listed stations", "purple", "gauge", "availabilityValue"), 1);
+        metrics->addWidget(metricCard("Equipment availability", "—", "of assigned devices", "All stations", "purple", "gauge", "availabilityValue"), 1);
         body->addLayout(metrics);
 
         auto *filters = new QHBoxLayout;
@@ -882,173 +770,119 @@ public:
     }
 
     void showStatistics() {
-        struct RegionSummary {
-            int equipmentCount = 0;
-            int available = 0;
-            int unavailable = 0;
-            QSet<QString> counted; // un equipement n'est compte qu'une fois par region
-        };
-
-        int online = 0;
-        int maintenance = 0;
-        int offline = 0;
-        int totalEquipment = 0;
-        int totalAvailability = 0;
-        QMap<QString, RegionSummary> regions;
-        QMap<QString, QString> visibleStationRegions;
-        for (int stationIndex : visibleStationIndices) {
-            const Station &station = displayedStations[stationIndex];
-            if (station.status == "Online")
-                ++online;
-            else if (station.status == "Maintenance")
-                ++maintenance;
-            else if (station.status == "Offline")
-                ++offline;
-            totalEquipment += station.equipment;
-            totalAvailability += station.availability;
-
-            const QString stationArea = stationRegion(station);
-            const QString region = stationArea.isEmpty() ? QStringLiteral("Unspecified") : stationArea;
-            visibleStationRegions.insert(station.id.toCaseFolded(), region);
-            if (!regions.contains(region))
-                regions.insert(region, RegionSummary{});
-        }
-
-        QVector<EquipmentStateRecord> equipmentItems;
-        QString equipmentLoadError;
-        const bool equipmentLoaded = loadEquipmentItems(&equipmentItems, &equipmentLoadError);
-        if (equipmentLoaded) {
-            // Le lien station-equipement passe par GERER -> PERSONNEL -> EQUIPEMENT : un meme
-            // equipement peut donc apparaitre sous plusieurs stations. On le compte une seule fois
-            // dans la carte "Equipment" et une seule fois par region.
-            QSet<QString> distinctEquipment;
-            for (const EquipmentStateRecord &equipment : equipmentItems) {
-                const auto regionIt = visibleStationRegions.constFind(equipment.stationId.toCaseFolded());
-                if (regionIt == visibleStationRegions.cend())
-                    continue;
-                const QString equipmentKey = equipment.equipmentId.toCaseFolded();
-                distinctEquipment.insert(equipmentKey);
-                RegionSummary &summary = regions[regionIt.value()];
-                if (summary.counted.contains(equipmentKey))
-                    continue;
-                summary.counted.insert(equipmentKey);
-                ++summary.equipmentCount;
-                if (equipment.available)
-                    ++summary.available;
-                else
-                    ++summary.unavailable;
-            }
-            totalEquipment = distinctEquipment.size();
-        }
-
-        const int total = visibleStationIndices.size();
-        const int averageAvailability = total == 0
-                                            ? 0
-                                            : qRound(double(totalAvailability) / total);
-
         QDialog dialog(this);
-        dialog.setWindowTitle("Nour's Station - Statistics");
-        dialog.resize(1120, 640);
-        dialog.setMinimumSize(820, 520);
-        auto *layout = new QVBoxLayout(&dialog);
-        layout->setContentsMargins(18, 16, 18, 14);
-        layout->setSpacing(10);
-
-        layout->addWidget(label("Station Statistics", "pageTitle"));
-        layout->addWidget(label(
-            QString("Based on the %1 station%2 currently shown after search and filters.")
-                .arg(total).arg(total == 1 ? "" : "s"),
-            "subtitle"));
-
-        auto *metrics = new QHBoxLayout;
-        metrics->setSpacing(8);
-        metrics->addWidget(metricCard("Stations", QString::number(total), "shown",
-                                      "Current results", "blue", "equipment", "statsTotal", true), 1);
-        // Station disponible = Online ; non disponible = Maintenance ou Offline.
-        const int stationsUnavailable = maintenance + offline;
-        const int pctAvailable = total == 0 ? 0 : qRound(100.0 * online / total);
-        const int pctUnavailable = total == 0 ? 0 : 100 - pctAvailable;
-        metrics->addWidget(metricCard(QString::fromUtf8("Disponibles"), QString::number(online),
-                                      QString("%1 %").arg(pctAvailable),
-                                      QString::fromUtf8("Stations Online"), "green", "wifi", "statsOnline", true), 1);
-        metrics->addWidget(metricCard(QString::fromUtf8("Non disponibles"), QString::number(stationsUnavailable),
-                                      QString("%1 %").arg(pctUnavailable),
-                                      QString::fromUtf8("Maintenance ou Offline"), "red", "offline", "statsOffline", true), 1);
-        metrics->addWidget(metricCard("Equipment", QString::number(totalEquipment), "items",
-                                      "Across shown stations", "purple", "equipment", "statsEquipment", true), 1);
-        metrics->addWidget(metricCard("Availability", QString::number(averageAvailability) + "%",
-                                      "average", "Across shown stations", "red", "gauge", "statsAvailability", true), 1);
+        dialog.setWindowTitle("SkySense | Station statistics");
+        dialog.resize(1160,710);
+        dialog.setMinimumSize(850,540);
+        auto *layout=new QVBoxLayout(&dialog);
+        layout->setContentsMargins(18,16,18,14);
+        auto *heading=new QHBoxLayout;
+        heading->addWidget(label("Station statistics","pageTitle"),1);
+        auto *mode=new QComboBox;
+        mode->addItems({"All stations","By region"});
+        mode->setObjectName("stationStatsScope");
+        heading->addWidget(mode);layout->addLayout(heading);
+        auto *summary=label("","subtitle");
+        layout->addWidget(summary);
+        auto *metrics=new QHBoxLayout;
+        metrics->addWidget(metricCard("Stations","—","network","All regions","blue","equipment","statsTotal",true),1);
+        metrics->addWidget(metricCard("Equipment","—","items","Assigned to stations","purple","equipment","statsEquipment",true),1);
+        metrics->addWidget(metricCard("Available","—","","Online and available","green","wifi","statsAvailable",true),1);
+        metrics->addWidget(metricCard("Unavailable","—","","Out of service","red","offline","statsUnavailable",true),1);
         layout->addLayout(metrics);
-
-        auto *columns = new QHBoxLayout;
-        columns->setSpacing(12);
-
-        auto *statusColumn = new QVBoxLayout;
-        statusColumn->setSpacing(8);
-        statusColumn->addWidget(label("Status Breakdown", "mapTitle"));
-        auto *statusCard = card();
-        auto *statusLayout = new QVBoxLayout(statusCard);
-        statusLayout->setContentsMargins(8, 8, 8, 8);
-        statusLayout->addWidget(new StationBarChart(
-            {"Online", "Maintenance", "Offline"}, {online, maintenance, offline},
-            qMax(1, total), "", {QColor("#00bd70"), QColor("#ffb000"), QColor("#fa354b")}));
-        statusColumn->addWidget(statusCard);
-        columns->addLayout(statusColumn, 1);
-
-        auto *regionColumn = new QVBoxLayout;
-        regionColumn->setSpacing(8);
-        regionColumn->addWidget(label("Regional Equipment Availability", "mapTitle"));
-        auto *regionCard = card();
-        auto *regionLayout = new QVBoxLayout(regionCard);
-        regionLayout->setContentsMargins(8, 8, 8, 8);
-        auto *regionNote = label(
-            "Exact percentages by region = available equipment / all equipment of the region. A / N under each region are the available / non-available counts; reopen Statistics after changing an equipment state.",
-            "muted");
-        regionNote->setWordWrap(true);
-        regionLayout->addWidget(regionNote);
-        if (!equipmentLoaded) {
-            regionNote->setText(QString("Equipment availability could not be loaded: %1")
-                                    .arg(equipmentLoadError));
-        }
-        QStringList regionNames;
-        QStringList regionEquipmentCounts;
-        QVector<int> regionAvailable;
-        QVector<int> regionUnavailable;
-        auto *regionScroll = new QScrollArea;
-        regionScroll->setWidgetResizable(false);
-        regionScroll->setFrameShape(QFrame::NoFrame);
-        if (equipmentLoaded) {
-            for (auto it = regions.constBegin(); it != regions.constEnd(); ++it) {
-                const RegionSummary &summary = it.value();
-                if (summary.equipmentCount == 0)
-                    continue;
-                // Pourcentage exact : équipements disponibles / équipements de la région.
-                const int availablePercent = qRound(100.0 * summary.available / summary.equipmentCount);
-                regionNames.append(it.key());
-                regionEquipmentCounts.append(
-                    QString("A:%1  N:%2").arg(summary.available).arg(summary.unavailable));
-                regionAvailable.append(availablePercent);
-                regionUnavailable.append(100 - availablePercent);
+        auto *columns=new QHBoxLayout;
+        auto *status=card();
+        auto *left=new QVBoxLayout(status);
+        left->addWidget(label("Station connectivity","mapTitle"));
+        auto *chart=new StationBarChart({"Online","Maintenance","Offline"},{0,0,0},1,"",
+            {QColor("#00bd70"),QColor("#ffb000"),QColor("#fa354b")});
+        left->addWidget(chart,1);
+        columns->addWidget(status,1);
+        auto *panel=card();
+        auto *right=new QVBoxLayout(panel);
+        right->addWidget(label("Equipment availability","mapTitle"));
+        auto *table=new QTableWidget(0,5);
+        table->setObjectName("stationStatsTable");
+        table->setHorizontalHeaderLabels({"Region","Station","Available","Unavailable","Distribution"});
+        table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        table->horizontalHeader()->setMinimumSectionSize(105);
+        table->verticalHeader()->hide();
+        table->verticalHeader()->setDefaultSectionSize(39);
+        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        table->setSelectionMode(QAbstractItemView::NoSelection);
+        table->setShowGrid(false);
+        right->addWidget(table,1);
+        right->addWidget(label("Green = available     Red = unavailable     — = no equipment","subtitle"));
+        columns->addWidget(panel,3);layout->addLayout(columns,1);
+        auto *close=button("Close",true);
+        layout->addWidget(close,0,Qt::AlignRight);
+        connect(close,&QPushButton::clicked,&dialog,&QDialog::accept);
+        struct Group {QString region,name;int total=0,available=0,sites=0;};
+        QStringList previous;
+        auto repaintStats=[&]{
+            QVector<Station> sites=stations;
+            QString error;
+            if(oracleMode && !stationModel.afficher(&sites,&error)){
+                summary->setText("Refresh failed. Last values may be outdated.");
+                summary->setToolTip(error);previous.clear();return;
             }
-            if (regionNames.isEmpty())
-                regionNote->setText("No equipment is assigned to the stations currently shown.");
-        }
-        auto *regionChart = new RegionalStationAvailabilityChart(
-            regionNames, regionAvailable, regionUnavailable, regionEquipmentCounts);
-        regionChart->setFixedSize(qMax(420, regionNames.size() * 76 + 60), 260);
-        regionScroll->setWidget(regionChart);
-        regionLayout->addWidget(regionScroll, 1);
-        regionColumn->addWidget(regionCard, 1);
-        columns->addLayout(regionColumn, 2);
-        layout->addLayout(columns, 1);
-
-        auto *actions = new QHBoxLayout;
-        actions->addStretch();
-        auto *close = button(QString::fromUtf8("×  Close"), true);
-        actions->addWidget(close);
-        layout->addLayout(actions);
-        QObject::connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
-        dialog.exec();
+            QMap<QString,Group> groups;
+            QSet<QString> regions;
+            const bool grouped=mode->currentIndex()==1;
+            const QString live=StationLink::onlineId();
+            int online=0,maintenance=0,total=0,available=0;
+            QStringList key{QString::number(grouped)};
+            for(const auto &st:sites){
+                const auto state=oracleMode?(StationLink::connected(st.id,live)?"Online":"Offline"):st.status;
+                online+=state=="Online";maintenance+=state=="Maintenance";
+                const auto region=stationRegion(st).isEmpty()?QString("Unspecified"):stationRegion(st);
+                regions.insert(region);
+                const int n=oracleMode?st.availableCount:qRound(st.equipment*st.availability/100.0);
+                auto &g=groups[grouped?region:region+" / "+st.name+" / "+st.id];
+                g.region=region;g.name=st.name;g.total+=st.equipment;g.available+=n;++g.sites;
+                total+=st.equipment;available+=n;
+                key<<st.id<<region<<st.name<<state<<QString::number(st.equipment)<<QString::number(n);
+            }
+            if(key==previous)return;
+            previous=key;
+            auto portion=[](int count,int all,bool inverse=false){
+                if(!all)return QString("—");
+                const int pct=qRound(100.0*count/all);
+                return QString("%1 (%2%)").arg(inverse?all-count:count).arg(inverse?100-pct:pct);
+            };
+            summary->setToolTip({});
+            summary->setText(QString("%1 stations across %2 regions · Equipment totals include all stations, regardless of filters.").arg(sites.size()).arg(regions.size()));
+            dialog.findChild<QLabel*>("statsTotal")->setText(QString::number(sites.size()));
+            dialog.findChild<QLabel*>("statsEquipment")->setText(QString::number(total));
+            dialog.findChild<QLabel*>("statsAvailable")->setText(portion(available,total));
+            dialog.findChild<QLabel*>("statsUnavailable")->setText(portion(available,total,true));
+            chart->refreshCounts({online,maintenance,int(sites.size())-online-maintenance},sites.size());
+            const int scroll=table->verticalScrollBar()->value();
+            table->setRowCount(0);table->setRowCount(groups.size());
+            table->horizontalHeaderItem(1)->setText(grouped?"Stations":"Station");
+            int row=0;
+            for(const auto &g:groups){
+                const QStringList values{g.region,grouped?QString::number(g.sites):g.name,
+                    portion(g.available,g.total),portion(g.available,g.total,true),g.total?"":"—"};
+                for(int col=0;col<values.size();++col){
+                    auto *item=new QTableWidgetItem(values[col]);
+                    item->setToolTip(values[col]);if(col>=2)item->setTextAlignment(Qt::AlignCenter);
+                    table->setItem(row,col,item);
+                }
+                if(g.total){
+                    auto *bar=new QProgressBar;
+                    bar->setRange(0,g.total);bar->setValue(g.available);bar->setTextVisible(false);
+                    bar->setStyleSheet("QProgressBar{background:#e65361;border:0;border-radius:5px;margin:13px 6px;} QProgressBar::chunk{background:#13af84;border-radius:5px;}");
+                    table->setCellWidget(row,4,bar);
+                }
+                ++row;
+            }
+            table->verticalScrollBar()->setValue(scroll);
+        };
+        QTimer timer;
+        connect(&timer,&QTimer::timeout,&dialog,repaintStats);
+        connect(mode,&QComboBox::currentIndexChanged,&dialog,repaintStats);
+        repaintStats();timer.start(1000);dialog.exec();
     }
 
 private:
@@ -1840,9 +1674,9 @@ private:
         metrics->addWidget(metricCard(QString::fromUtf8("Équipements"), "0", "au total",
                                       "Stations affichées", "blue", "equipment", "eqTotal"), 1);
         metrics->addWidget(metricCard("Disponibles", "0", "en service",
-                                      "Statut Online", "green", "wifi", "eqAvailable"), 1);
+                                      "En ligne et affectés", "green", "wifi", "eqAvailable"), 1);
         metrics->addWidget(metricCard("Non disponibles", "0", "à traiter",
-                                      "Maintenance ou hors ligne", "red", "offline", "eqUnavailable"), 1);
+                                      "Indisponibles ou hors ligne", "red", "offline", "eqUnavailable"), 1);
         layout->addLayout(metrics);
 
         auto *stationPicker = new QComboBox;
@@ -1877,8 +1711,8 @@ private:
         auto *close = button(QString::fromUtf8("Fermer"));
         markAvailable->setEnabled(false);
         markUnavailable->setEnabled(false);
-        markAvailable->setToolTip(QString::fromUtf8("Affecte l'état « Disponible » (Online) à l'équipement sélectionné."));
-        markUnavailable->setToolTip(QString::fromUtf8("Affecte l'état « Non disponible » (Offline) à l'équipement sélectionné."));
+        markAvailable->setToolTip(QString::fromUtf8("Affecte l'état « Disponible » à l'équipement sélectionné."));
+        markUnavailable->setToolTip(QString::fromUtf8("Affecte l'état « Non disponible » à l'équipement sélectionné."));
         applyRules->setToolTip(QString::fromUtf8("Passe en « Non disponible » les équipements qui ne respectent pas les règles."));
         actions->addWidget(markAvailable);
         actions->addWidget(markUnavailable);
@@ -1924,7 +1758,7 @@ private:
                     Row row;
                     row.station = summary;
                     row.equipment = record.equipmentId;
-                    row.type = record.model.isEmpty() ? record.type : record.type + "\n" + record.model;
+                    row.type = record.equipmentId + " · " + record.type + "\n" + record.model;
                     row.location = stationLocationLabel(record.location);
                     row.lastUpdate = record.lastUpdate;
                     row.status = record.status;
@@ -1953,6 +1787,8 @@ private:
                 // L'identifiant de l'équipement est conservé pour les boutons d'affectation.
                 equipmentTable->item(r, 1)->setData(Qt::UserRole, row.equipment);
                 equipmentTable->item(r, 1)->setData(Qt::UserRole + 1, row.available);
+                equipmentTable->item(r, 1)->setData(Qt::UserRole + 2, row.status);
+                equipmentTable->item(r, 1)->setToolTip(row.type);
                 // Date de dernière mise à jour de l'équipement : rouge si plus ancienne que le seuil.
                 const QDateTime updatedAt = stationUpdateDate(row.lastUpdate);
                 const bool staleEquipment = updatedAt.isValid() &&
@@ -1993,18 +1829,33 @@ private:
             const QTableWidgetItem *item = row >= 0 ? equipmentTable->item(row, 1) : nullptr;
             const bool hasEquipment = item && !item->data(Qt::UserRole).toString().isEmpty();
             const bool currentlyAvailable = hasEquipment && item->data(Qt::UserRole + 1).toBool();
-            markAvailable->setEnabled(hasEquipment && !currentlyAvailable);
+            const bool online=!oracleMode || (hasEquipment && item->data(Qt::UserRole+2).toString().compare("Online",Qt::CaseInsensitive)==0);
+            markAvailable->setEnabled(hasEquipment && online && !currentlyAvailable);
+            markAvailable->setToolTip(online?"Rendre cet équipement disponible":"Remettre cet équipement en ligne avant de le rendre disponible.");
             markUnavailable->setEnabled(hasEquipment && currentlyAvailable);
         };
 
         // Relit les équipements (Oracle ou aperçu) et redessine le tableau.
-        auto reloadAll = [&](const QString &keepSelected) {
+        const auto normalSubtitle=subtitle->text();
+        auto reloadAll = [&](const QString &keepSelected,bool automatic=false) {
             QString error;
-            if (!loadEquipmentItems(&items, &error)) {
-                showMessage(&dialog, QMessageBox::Critical, dialogTitle,
-                            friendlyStationError(error, QString::fromUtf8("afficher")), error);
+            QVector<EquipmentStateRecord> latest;
+            if (!loadEquipmentItems(&latest, &error)) {
+                subtitle->setText("Actualisation indisponible. Nouvelle tentative en cours.");
+                markAvailable->setEnabled(false);markUnavailable->setEnabled(false);
+                if(!automatic)showMessage(&dialog,QMessageBox::Critical,dialogTitle,friendlyEquipmentError(error),error);
                 return;
             }
+            subtitle->setText(normalSubtitle);
+            bool changed=!automatic || items.size()!=latest.size();
+            for(int i=0;!changed && i<items.size();++i){
+                const auto &a=items[i], &b=latest[i];
+                changed=a.stationId!=b.stationId || a.equipmentId!=b.equipmentId || a.status!=b.status ||
+                    a.available!=b.available || a.model!=b.model || a.type!=b.type || a.location!=b.location ||
+                    a.lastUpdate.left(16)!=b.lastUpdate.left(16);
+            }
+            if(!changed){updateButtons();return;}
+            items=latest;
             fill();
             for (int r = 0; r < equipmentTable->rowCount() && !keepSelected.isEmpty(); ++r) {
                 const QTableWidgetItem *item = equipmentTable->item(r, 1);
@@ -2045,7 +1896,7 @@ private:
             rulesLayout->setContentsMargins(18, 16, 18, 14);
             rulesLayout->setSpacing(10);
             auto *intro = label(QString::fromUtf8(
-                "Un équipement Disponible passe en « Non disponible » (Offline) s'il remplit "
+                "Un équipement Disponible passe en « Non disponible » s'il remplit "
                 "au moins une des règles cochées :"), "subtitle");
             intro->setWordWrap(true);
             rulesLayout->addWidget(intro);
@@ -2117,6 +1968,14 @@ private:
         QObject::connect(applyRules, &QPushButton::clicked, &dialog, [&] { runRules(); });
         QObject::connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
         fill();
+        QTimer liveEquipment;
+        connect(&liveEquipment,&QTimer::timeout,&dialog,[&]{
+            if(QApplication::activeModalWidget()!=&dialog)return;
+            const int pos=equipmentTable->verticalScrollBar()->value();
+            reloadAll(selectedEquipmentId(),true);
+            equipmentTable->verticalScrollBar()->setValue(pos);
+        });
+        if(oracleMode)liveEquipment.start(1000);
         dialog.exec();
     }
 
@@ -2498,7 +2357,7 @@ private:
             for(auto &station:displayedStations) {
                 const bool online=StationLink::connected(station.id,displayedOnlineId);
                 station.status=online ? "Online" : "Offline";
-                if(!online) station.availability=0;
+
             }
         }
         pulseStatuses.clear();
@@ -2562,10 +2421,10 @@ private:
                     auto *line = new QHBoxLayout(cell);
                     line->setContentsMargins(5, 0, 5, 0);
                     line->setSpacing(5);
-                    const QColor fill = station.status == "Maintenance" ? QColor("#ffb000") :
-                                        station.status == "Offline" ? QColor("#fa354b") : QColor("#00bd70");
-                    line->addWidget(new Bar(station.availability, fill), 1);
-                    line->addWidget(label(QString::number(station.availability) + "%", "tiny"));
+                    if(station.equipment){
+                        line->addWidget(new Bar(station.availability,QColor("#00bd70")),1);
+                        line->addWidget(label(QString::number(station.availability)+"%","tiny"));
+                    }else line->addWidget(label("—","tiny"));
                     table->setCellWidget(row, column, cell);
                     continue;
                 }
@@ -2619,19 +2478,20 @@ private:
     void refreshMetrics() {
         int online = 0;
         int offline = 0;
-        int totalAvailability = 0;
+        int totalAvailability = 0, totalDevices = 0;
         for (const Station &station : displayedStations) {
             if (station.status == "Online")
                 ++online;
             if (station.status == "Offline")
                 ++offline;
-            totalAvailability += station.availability;
+            totalDevices+=station.equipment;
+            totalAvailability+=oracleMode?station.availableCount:qRound(station.equipment*station.availability/100.0);
         }
-        const int average = stations.isEmpty() ? 0 : qRound(double(totalAvailability) / stations.size());
+        const int average = totalDevices ? qRound(100.0*totalAvailability/totalDevices) : 0;
         findChild<QLabel *>("totalValue")->setText(QString::number(stations.size()));
         findChild<QLabel *>("onlineValue")->setText(QString::number(online));
         findChild<QLabel *>("offlineValue")->setText(QString::number(offline));
-        findChild<QLabel *>("availabilityValue")->setText(QString::number(average) + "%");
+        findChild<QLabel *>("availabilityValue")->setText(totalDevices?QString::number(average) + "%":"—");
     }
 };
 }

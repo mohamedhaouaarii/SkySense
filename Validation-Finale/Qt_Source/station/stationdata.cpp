@@ -1,4 +1,5 @@
 #include "stationdata.h"
+#include "stationlink.h"
 
 #include "connection.h"
 
@@ -13,8 +14,7 @@
 
 // Modele Station : table STATION du schema Oracle deja present.
 //   Colonnes : ID_STATION, NOM_STATION, TYPE_STATION, VILLE, REGION, STATUT, DATE_MISE_A_JOUR.
-// Le nombre d'equipements et la disponibilite ne sont pas des colonnes : ils sont calcules par le
-// chemin STATION -GERER- PERSONNEL -SUIVRE- EQUIPEMENT (voir NOTES_SCHEMA.md, point 8).
+// La station est celle du materiel, independamment du responsable.
 namespace {
 QSqlDatabase database(QString *error)
 {
@@ -81,7 +81,7 @@ bool StationModel::ensureSchema(QString *error) const
              QStringLiteral("SELECT ID_STATION, NOM_STATION, TYPE_STATION, VILLE, REGION, STATUT, "
                             "DATE_MISE_A_JOUR FROM STATION WHERE 1=0"),
              QStringLiteral("SELECT ID_PERSONNEL, ID_STATION FROM GERER WHERE 1=0"),
-             QStringLiteral("SELECT IDENTIFIANT_EQUIPEMENT, ID_PERSONNEL, STATUT FROM EQUIPEMENT WHERE 1=0")}) {
+             QStringLiteral("SELECT IDENTIFIANT_EQUIPEMENT, ID_STATION, STATUT, DISPONIBILITE FROM EQUIPEMENT WHERE 1=0")}) {
         if (!query.exec(sql)) {
             if (error) {
                 *error = QStringLiteral(
@@ -112,12 +112,9 @@ bool StationModel::afficher(QVector<StationRecord> *records, QString *error) con
     if (!query.exec(QStringLiteral(
             "SELECT S.ID_STATION, S.NOM_STATION, S.TYPE_STATION, S.VILLE, S.REGION, S.STATUT, "
             "S.DATE_MISE_A_JOUR, "
-            "(SELECT COUNT(DISTINCT E.IDENTIFIANT_EQUIPEMENT) FROM GERER G "
-            "   JOIN EQUIPEMENT E ON E.ID_PERSONNEL = G.ID_PERSONNEL "
-            "  WHERE G.ID_STATION = S.ID_STATION) AS NB_EQUIPEMENT, "
-            "(SELECT COUNT(DISTINCT E.IDENTIFIANT_EQUIPEMENT) FROM GERER G "
-            "   JOIN EQUIPEMENT E ON E.ID_PERSONNEL = G.ID_PERSONNEL "
-            "  WHERE G.ID_STATION = S.ID_STATION AND LOWER(E.STATUT) = 'online') AS NB_EN_LIGNE "
+            "(SELECT COUNT(*) FROM EQUIPEMENT E WHERE E.ID_STATION=S.ID_STATION) AS NB_EQUIPEMENT, "
+            "(SELECT COUNT(*) FROM EQUIPEMENT E WHERE E.ID_STATION=S.ID_STATION "
+            "AND UPPER(TRIM(E.STATUT))='ONLINE' AND E.DISPONIBILITE=UNISTR('Affect\\00E9')) AS NB_EN_LIGNE "
             "FROM STATION S ORDER BY S.NOM_STATION"))) {
         setQueryError(error, query);
         return false;
@@ -145,12 +142,9 @@ bool StationModel::afficher(QVector<StationRecord> *records, QString *error) con
         else
             record.lastUpdate = dateValue.toString();
 
-        // Disponibilite = part des equipements en ligne ; sans equipement, elle suit le statut de la station.
         record.equipment = query.value(7).toInt();
-        const int online = query.value(8).toInt();
-        record.availability = record.equipment > 0
-            ? qRound(100.0 * online / record.equipment)
-            : (record.status.compare(QStringLiteral("Online"), Qt::CaseInsensitive) == 0 ? 100 : 0);
+        record.availableCount = query.value(8).toInt();
+        record.availability = record.equipment ? qRound(100.0*record.availableCount/record.equipment) : 0;
 
         loaded.append(record);
     }
@@ -172,13 +166,13 @@ bool StationModel::etatEquipements(QVector<EquipmentStateRecord> *records, QStri
     if (!db.isValid() || !db.isOpen())
         return false;
 
-    // Lecture seule : memes tables que le calcul de disponibilite (GERER + EQUIPEMENT).
+    // Lecture seule : memes tables que le calcul de disponibilite (EQUIPEMENT.ID_STATION).
     QSqlQuery query(db);
     if (!query.exec(QStringLiteral(
-            "SELECT DISTINCT G.ID_STATION, E.IDENTIFIANT_EQUIPEMENT, E.TYPE_EQUIPEMENT, E.MODELE, "
-            "E.EMPLACEMENT, E.STATUT, E.DATE_DERNIERE_MAJ "
-            "FROM GERER G JOIN EQUIPEMENT E ON E.ID_PERSONNEL = G.ID_PERSONNEL "
-            "ORDER BY G.ID_STATION, E.IDENTIFIANT_EQUIPEMENT"))) {
+            "SELECT E.ID_STATION, E.IDENTIFIANT_EQUIPEMENT, E.TYPE_EQUIPEMENT, E.MODELE, "
+            "E.EMPLACEMENT, E.STATUT, E.DATE_DERNIERE_MAJ, E.DISPONIBILITE "
+            "FROM EQUIPEMENT E WHERE E.ID_STATION IS NOT NULL "
+            "ORDER BY E.ID_STATION, E.IDENTIFIANT_EQUIPEMENT"))) {
         setQueryError(error, query);
         return false;
     }
@@ -192,7 +186,8 @@ bool StationModel::etatEquipements(QVector<EquipmentStateRecord> *records, QStri
         record.model = query.value(3).toString().trimmed();
         record.location = query.value(4).toString().trimmed();
         record.status = query.value(5).toString().trimmed();
-        record.available = record.status.compare(QStringLiteral("Online"), Qt::CaseInsensitive) == 0;
+        record.available = record.status.compare(QStringLiteral("Online"), Qt::CaseInsensitive) == 0
+                        && query.value(7).toString().trimmed()==QStringLiteral("Affecté");
         const QVariant dateValue = query.value(6);
         const QDateTime updated = dateValue.toDateTime();
         record.lastUpdate = updated.isValid() ? updated.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
@@ -246,39 +241,23 @@ bool StationModel::modifierEtatEquipement(const QString &equipmentId, bool avail
     if (!db.isValid() || !db.isOpen())
         return false;
 
-    // Disponible : on force Online. Non disponible : seul un equipement Online passe en Offline
-    // (un equipement deja en Maintenance ou Offline reste tel quel).
     QSqlQuery query(db);
-    const QString sql = available
-        ? QStringLiteral("UPDATE EQUIPEMENT SET STATUT='Online', DATE_DERNIERE_MAJ=SYSTIMESTAMP "
-                         "WHERE IDENTIFIANT_EQUIPEMENT=:id")
-        : QStringLiteral("UPDATE EQUIPEMENT SET STATUT='Offline', DATE_DERNIERE_MAJ=SYSTIMESTAMP "
-                         "WHERE IDENTIFIANT_EQUIPEMENT=:id AND LOWER(NVL(STATUT,' '))='online'");
+    const QString sql=QStringLiteral(
+        "UPDATE EQUIPEMENT SET DISPONIBILITE=:availability, DATE_DERNIERE_MAJ=SYSTIMESTAMP "
+        "WHERE IDENTIFIANT_EQUIPEMENT=:id AND ID_STATION IS NOT NULL AND UPPER(TRIM(STATUT))='ONLINE'");
     if (!query.prepare(sql)) {
         setQueryError(error, query);
         return false;
     }
+    query.bindValue(":availability",available?QStringLiteral("Affecté"):QStringLiteral("Indisponible"));
     query.bindValue(QStringLiteral(":id"), equipmentId.trimmed());
     if (!query.exec()) {
         setQueryError(error, query);
         return false;
     }
-    if (query.numRowsAffected() == 0) {
-        QSqlQuery check(db);
-        if (!check.prepare(QStringLiteral("SELECT COUNT(*) FROM EQUIPEMENT WHERE IDENTIFIANT_EQUIPEMENT=:id"))) {
-            setQueryError(error, check);
-            return false;
-        }
-        check.bindValue(QStringLiteral(":id"), equipmentId.trimmed());
-        if (!check.exec() || !check.next()) {
-            setQueryError(error, check);
-            return false;
-        }
-        if (check.value(0).toInt() == 0) {
-            if (error)
-                *error = QStringLiteral("This equipment no longer exists. Refresh the list and try again.");
-            return false;
-        }
+    if(query.numRowsAffected()==0){
+        if(error)*error="Equipment must be assigned to a station and online. Refresh and try again.";
+        return false;
     }
     if (error)
         error->clear();
@@ -300,10 +279,9 @@ bool StationModel::appliquerReglesEquipements(bool stationHorsLigne, bool miseAJ
         return false;
 
     QStringList conditions;
-    if (stationHorsLigne)
-        conditions << QStringLiteral(
-            "EXISTS (SELECT 1 FROM GERER G JOIN STATION S ON S.ID_STATION = G.ID_STATION "
-            "WHERE G.ID_PERSONNEL = E.ID_PERSONNEL AND LOWER(S.STATUT) = 'offline')");
+    const auto liveId=StationLink::onlineId();
+    if(stationHorsLigne)
+        conditions << (liveId.isEmpty()?QStringLiteral("1=1"):QStringLiteral("E.ID_STATION<>:liveId"));
     if (miseAJourAncienne)
         conditions << QStringLiteral(
             "(E.DATE_DERNIERE_MAJ IS NULL OR "
@@ -311,11 +289,12 @@ bool StationModel::appliquerReglesEquipements(bool stationHorsLigne, bool miseAJ
 
     QSqlQuery query(db);
     if (!query.prepare(QStringLiteral(
-            "UPDATE EQUIPEMENT E SET STATUT='Offline', DATE_DERNIERE_MAJ=SYSTIMESTAMP "
-            "WHERE LOWER(NVL(E.STATUT,' '))='online' AND (%1)").arg(conditions.join(QStringLiteral(" OR "))))) {
+            "UPDATE EQUIPEMENT E SET DISPONIBILITE='Indisponible', DATE_DERNIERE_MAJ=SYSTIMESTAMP "
+            "WHERE E.ID_STATION IS NOT NULL AND E.DISPONIBILITE=UNISTR('Affect\\00E9') AND UPPER(TRIM(E.STATUT))='ONLINE' AND (%1)").arg(conditions.join(QStringLiteral(" OR "))))) {
         setQueryError(error, query);
         return false;
     }
+    if(stationHorsLigne && !liveId.isEmpty()) query.bindValue(":liveId",liveId);
     if (miseAJourAncienne)
         query.bindValue(QStringLiteral(":days"), jours);
     if (!query.exec()) {

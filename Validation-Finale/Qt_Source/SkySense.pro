@@ -84,3 +84,9 @@ DISTFILES += ../Application/weather-usb.ini \
              ../Documentation/Guide-API.md \
              ../Database/01_add_weather_readings.sql \
              $$files("$$PWD/../Database/Oracle/*.sql")
+
+QT += concurrent
+DEFINES += SKYSENSE_RFID_SERIAL
+SOURCES += staff/planmail.cpp staff/planmailui.cpp staff/planworker.cpp staff/staffschedule.cpp staff/staffscheduleui.cpp
+HEADERS += staff/planmail.h staff/rfid.h staff/staffid.h staff/staffschedule.h staff/staffstations.h staff/staffjournal.h
+DISTFILES += ../Arduino/SkySense_RFID/SkySense_RFID.ino

@@ -19,13 +19,13 @@
 //   status        <-> SERVICE.STATUT
 //   unitPrice     <-> SERVICE.PRIX (2 decimales)
 //   personnelIds  <-> AFFECTER (ID_PERSONNEL, ID_SERVICE)
-// Non enregistres (absents du schema approuve) : station, checklist, quantite.
+// Non enregistres (absents du schema approuve) : checklist, quantite.
 struct ServiceRecord {
     QString id, title, type, stationCode, stationName, assignee, date, startTime, endTime, priority, status;
     QString description;
     QStringList checklist;
     QString actualEndTime;                // heure de fin reelle, renseignee quand le service est Completed
-    int stationId = 0, personnelId = 0;   // personnelId = premier membre affecte
+    int personnelId = 0;   // personnelId = premier membre affecte
     QVector<int> personnelIds;            // tous les membres affectes (AFFECTER)
     double quantity = 1.0, unitPrice = 0.0;
     QVector<bool> checklistDone;
@@ -33,6 +33,13 @@ struct ServiceRecord {
     // "assignee" contient les noms affiches, ex. "Alex Martin, Sophie Chen".
     QStringList assigneeList() const {
         return assignee.isEmpty() ? QStringList() : assignee.split(QStringLiteral(", "));
+    }
+};
+
+struct ServiceStationChoice {
+    QString code, name, city, region;
+    bool operator==(const ServiceStationChoice &s) const {
+        return code==s.code && name==s.name && city==s.city && region==s.region;
     }
 };
 
@@ -46,6 +53,7 @@ struct ServicePerson {
 // Utilise la connexion partagee Connection (aucune seconde connexion Oracle).
 class ServiceModel final {
 public:
+    bool loadStations(QVector<ServiceStationChoice> &stations, QString *error = nullptr) const;
     bool loadAll(QVector<ServiceRecord> &items, QString *error = nullptr) const;
     bool loadPersonnel(QVector<ServicePerson> &people, QString *error = nullptr) const;
     // Attribue l'ID (MAX+1 sous verrou) et le renseigne dans item.id.

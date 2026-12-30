@@ -127,6 +127,7 @@ void bindCommonValues(QSqlQuery &q, const ServiceRecord &r)
     q.addBindValue(r.priority);
     q.addBindValue(r.status);
     q.addBindValue(roundedPrice(r.unitPrice));
+    q.addBindValue(r.stationCode.isEmpty()?nullString():QVariant(r.stationCode));
 }
 
 bool saveAssignees(QSqlDatabase &db, const QString &serviceId, const ServiceRecord &r, QString *error)
@@ -207,7 +208,7 @@ bool ServiceModel::loadPersonnel(QVector<ServicePerson> &people, QString *error)
         return false;
     QSqlQuery q(db);
     if (!q.exec(QStringLiteral("SELECT ID_PERSONNEL, PRENOM, NOM, STATUT FROM PERSONNEL "
-                               "ORDER BY NOM, PRENOM"))) {
+                               "ORDER BY NOM, PRENOM, ID_PERSONNEL"))) {
         setSqlError(error, q, QStringLiteral("The staff list could not be loaded."));
         return false;
     }
@@ -216,8 +217,12 @@ bool ServiceModel::loadPersonnel(QVector<ServicePerson> &people, QString *error)
         ServicePerson p;
         p.id = q.value(0).toInt();
         p.name = (q.value(1).toString().trimmed() + QLatin1Char(' ') + q.value(2).toString().trimmed()).trimmed();
-        p.active = q.value(3).toString().compare(QStringLiteral("Inactive"), Qt::CaseInsensitive) != 0;
+        p.active = q.value(3).toString().trimmed().compare(QStringLiteral("Active"), Qt::CaseInsensitive) == 0;
         loaded.append(p);
+    }
+    if(q.lastError().isValid()){
+        setSqlError(error,q,QStringLiteral("Incomplete staff list."));
+        return false;
     }
     people = loaded;
     if (error)
@@ -236,6 +241,23 @@ int ServiceModel::nextNumber() const
     return 1;
 }
 
+bool ServiceModel::loadStations(QVector<ServiceStationChoice> &stations, QString *error) const
+{
+    QSqlDatabase db=connectedDatabase(error);
+    if(!db.isValid()) return false;
+    QSqlQuery q(db);
+    if(!q.exec("SELECT ID_STATION, NOM_STATION, VILLE, REGION FROM STATION ORDER BY NOM_STATION, ID_STATION")){
+        setSqlError(error,q,QStringLiteral("Stations could not be loaded."));
+        return false;
+    }
+    QVector<ServiceStationChoice> rows;
+    while(q.next()) rows.append(ServiceStationChoice{q.value(0).toString(),q.value(1).toString(),
+                                                    q.value(2).toString(),q.value(3).toString()});
+    if(q.lastError().isValid()){setSqlError(error,q);return false;}
+    stations=rows;
+    return true;
+}
+
 bool ServiceModel::loadAll(QVector<ServiceRecord> &items, QString *error) const
 {
     QSqlDatabase db = connectedDatabase(error);
@@ -246,8 +268,8 @@ bool ServiceModel::loadAll(QVector<ServiceRecord> &items, QString *error) const
     if (!q.exec(QStringLiteral(
             "SELECT ID_SERVICE, TITRE, TYPE_SERVICE, DESCRIPTION, "
             "TO_CHAR(DATE_PREVUE, 'YYYY-MM-DD HH24:MI'), DUREE_ESTIMEE, DUREE_REELLE, "
-            "PRIORITE, STATUT, NVL(PRIX, 0) "
-            "FROM SERVICE ORDER BY ID_SERVICE"))) {
+            "PRIORITE, s.STATUT, NVL(PRIX, 0), s.ID_STATION, st.NOM_STATION "
+            "FROM SERVICE s LEFT JOIN STATION st ON st.ID_STATION=s.ID_STATION ORDER BY ID_SERVICE"))) {
         setSqlError(error, q, QStringLiteral("The services could not be loaded."));
         return false;
     }
@@ -267,6 +289,8 @@ bool ServiceModel::loadAll(QVector<ServiceRecord> &items, QString *error) const
         r.priority = q.value(7).toString();
         r.status = q.value(8).toString();
         r.unitPrice = q.value(9).toDouble();
+        r.stationCode=q.value(10).toString();
+        r.stationName=q.value(11).toString();
         loaded.append(r);
     }
 
@@ -334,8 +358,8 @@ bool ServiceModel::insert(ServiceRecord &item, QString *error) const
     QSqlQuery q(db);
     if (!q.prepare(QStringLiteral(
             "INSERT INTO SERVICE (ID_SERVICE, TITRE, TYPE_SERVICE, DESCRIPTION, DATE_PREVUE, "
-            "DUREE_ESTIMEE, DUREE_REELLE, PRIORITE, STATUT, PRIX) "
-            "VALUES (?, ?, ?, ?, TO_TIMESTAMP(?, 'YYYY-MM-DD HH24:MI'), ?, ?, ?, ?, ?)"))) {
+            "DUREE_ESTIMEE, DUREE_REELLE, PRIORITE, STATUT, PRIX, ID_STATION) "
+            "VALUES (?, ?, ?, ?, TO_TIMESTAMP(?, 'YYYY-MM-DD HH24:MI'), ?, ?, ?, ?, ?, ?)"))) {
         setSqlError(error, q);
         db.rollback();
         return false;
@@ -382,7 +406,7 @@ bool ServiceModel::update(const ServiceRecord &item, QString *error) const
     if (!q.prepare(QStringLiteral(
             "UPDATE SERVICE SET TITRE = ?, TYPE_SERVICE = ?, DESCRIPTION = ?, "
             "DATE_PREVUE = TO_TIMESTAMP(?, 'YYYY-MM-DD HH24:MI'), DUREE_ESTIMEE = ?, DUREE_REELLE = ?, "
-            "PRIORITE = ?, STATUT = ?, PRIX = ? WHERE ID_SERVICE = ?"))) {
+            "PRIORITE = ?, STATUT = ?, PRIX = ?, ID_STATION = ? WHERE ID_SERVICE = ?"))) {
         setSqlError(error, q);
         db.rollback();
         return false;
