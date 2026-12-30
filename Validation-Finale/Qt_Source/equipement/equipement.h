@@ -19,6 +19,7 @@ class Equipement
     QString serialNumber;
     QString photoBase64;
     QString location;
+    QString intendedUse;
     QString availability = QStringLiteral("Affecté");
     QString stationId;
     QString stationName;

@@ -1,6 +1,7 @@
 #ifndef EQUIPMENTDATA_H
 #define EQUIPMENTDATA_H
 #include <QString>
+#include "equipmentcatalog.h"
 #include <QDate>
 #include <QDateTime>
 #include <QVector>
@@ -19,6 +20,29 @@ struct EquipmentRecord {
     QString availability = QStringLiteral("Affecté");
     QString stationId{};
     QString stationName{};
+    QString intendedUse{};
+    bool reserve() const {return availability=="En réserve" || status=="Stored";}
+    bool retired() const {return status=="Retired";}
+    bool tracked() const {return !reserve() && !retired();}
+    bool readySpare() const {return reserve() && stationId.isEmpty() && (status=="Online" || status=="Stored");}
+    QString displayStatus() const {
+        if(retired())return "Retired";
+        if(reserve())return readySpare()?"Stored":"Check stock";
+        return status;
+    }
+    QString effectiveAvailability() const {
+        if(retired() || status=="Maintenance" || status=="Offline")return "Indisponible";
+        return availability;
+    }
+    // Keep plain legacy types unchanged. Explicit subtypes share the existing VARCHAR2(50).
+    QString storedType() const {
+        return intendedUse.isEmpty()?type:type+" | "+intendedUse;
+    }
+    void readType(const QString &stored) {
+        const auto at=stored.indexOf(" | ");
+        type=at<0?stored:stored.left(at);
+        intendedUse=at<0?QString():stored.mid(at+3);
+    }
 };
 inline QString availabilityLabel(const QString &value) {
     if(value==QStringLiteral("En réserve")) return QStringLiteral("In reserve");
@@ -44,6 +68,7 @@ constexpr int EquipmentUpdateReviewDays = 30;
 QString validateEquipment(const QVector<EquipmentRecord> &records);
 EquipmentAssessment assessEquipment(const EquipmentRecord &record,
                                      const QDateTime &now = QDateTime::currentDateTime());
+bool eligibleForReplacement(const EquipmentRecord &selected);
 QVector<EquipmentRecord> compatibleStationReplacements(
     const QVector<EquipmentRecord> &records, const EquipmentRecord &selected);
 QVector<EquipmentRecord> compatibleReserveReplacements(

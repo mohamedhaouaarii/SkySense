@@ -18,8 +18,7 @@ static QString normalized(QString value)
 QString validateEquipment(const QVector<EquipmentRecord> &records)
 {
     QSet<QString> ids, serials;
-    const QStringList types{"Weather Station","Anemometer","Rain Gauge","Pyranometer","Barometer","Sky Camera"};
-    const QStringList statuses{"Online","Offline","Maintenance"};
+    const QStringList statuses{"Online","Offline","Maintenance","Stored","Retired"};
     const QStringList availabilityStates{"Affecté","En réserve","Indisponible"};
     for (const auto &r : records) {
         const QString id = r.id.trimmed().toUpper();
@@ -34,7 +33,7 @@ QString validateEquipment(const QVector<EquipmentRecord> &records)
             !QRegularExpression("^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$").match(r.serialNumber.trimmed()).hasMatch())
             return "Enter a valid serial number (1–80 letters, digits, dots, hyphens, underscores or /).";
         if (serials.contains(serial)) return "This serial number already belongs to another equipment item.";
-        if (!types.contains(r.type) || !statuses.contains(r.status) ||
+        if (r.type.trimmed().isEmpty() || r.storedType().size()>50 || !statuses.contains(r.status) ||
             !availabilityStates.contains(r.availability) || r.station.size() > 100 ||
             r.stationId.size() > 30 || r.stationName.size() > 100 ||
             r.location.size() > 150 || r.unit.size() > 20)
@@ -59,7 +58,7 @@ EquipmentAssessment assessEquipment(const EquipmentRecord &record, const QDateTi
 
     result.daysSinceUpdate = qMax(0, updated.date().daysTo(now.date()));
     result.needsReview = result.daysSinceUpdate >= EquipmentUpdateReviewDays ||
-                         record.status != QStringLiteral("Online");
+                         record.status != QStringLiteral("Online") || record.availability == QStringLiteral("Indisponible");
     result.freshness = result.daysSinceUpdate == 0
         ? QStringLiteral("Updated today")
         : QStringLiteral("Last updated %1 day%2 ago")
@@ -68,10 +67,17 @@ EquipmentAssessment assessEquipment(const EquipmentRecord &record, const QDateTi
     if (result.daysSinceUpdate >= EquipmentUpdateReviewDays)
         result.freshness += QStringLiteral(" · older than %1 days").arg(EquipmentUpdateReviewDays);
 
-    if (record.status == QStringLiteral("Offline"))
+    if(!record.tracked()){
+        result.needsReview=record.reserve() && !record.readySpare();
+        result.recommendation=record.retired()?"Retired from service. Kept for traceability.":
+            record.readySpare()?"Stored centrally. Check condition before installation.":"Verify stock condition and assignment.";
+    }
+    else if (record.status == QStringLiteral("Offline"))
         result.recommendation = QStringLiteral("Check power, reception and communication, then update the equipment status.");
     else if (record.status == QStringLiteral("Maintenance"))
         result.recommendation = QStringLiteral("Follow the maintenance intervention and update the record after the work.");
+    else if (record.availability == QStringLiteral("Indisponible"))
+        result.recommendation = QStringLiteral("Check why the device is unavailable before returning it to service.");
     else if (result.daysSinceUpdate >= EquipmentUpdateReviewDays)
         result.recommendation = QStringLiteral("Verify the current status and location at the next site visit.");
     else
@@ -79,19 +85,22 @@ EquipmentAssessment assessEquipment(const EquipmentRecord &record, const QDateTi
     return result;
 }
 
-namespace {
 bool eligibleForReplacement(const EquipmentRecord &selected)
 {
-    const bool assigned = selected.availability.compare(QStringLiteral("Affecté"), Qt::CaseInsensitive) == 0;
-    const bool needsReplacement = selected.status.compare(QStringLiteral("Offline"), Qt::CaseInsensitive) == 0 ||
-                                  selected.status.compare(QStringLiteral("Maintenance"), Qt::CaseInsensitive) == 0;
-    return assigned && needsReplacement;
+    if (!selected.tracked() || selected.stationId.trimmed().isEmpty())
+        return false;
+    if (selected.availability == QStringLiteral("Indisponible"))
+        return true;
+    return selected.availability == QStringLiteral("Affecté") &&
+           (selected.status == QStringLiteral("Offline") || selected.status == QStringLiteral("Maintenance"));
 }
 
+namespace {
 bool sameReplacementSpecification(const EquipmentRecord &candidate, const EquipmentRecord &selected)
 {
     return candidate.id.compare(selected.id, Qt::CaseInsensitive) != 0 &&
            candidate.type.compare(selected.type, Qt::CaseInsensitive) == 0 &&
+           candidate.intendedUse.compare(selected.intendedUse, Qt::CaseInsensitive) == 0 &&
            candidate.model.compare(selected.model, Qt::CaseInsensitive) == 0 &&
            candidate.unit.compare(selected.unit, Qt::CaseInsensitive) == 0 &&
            candidate.serialNumber.compare(selected.serialNumber, Qt::CaseInsensitive) != 0;
@@ -102,7 +111,7 @@ QVector<EquipmentRecord> compatibleStationReplacements(
     const QVector<EquipmentRecord> &records, const EquipmentRecord &selected)
 {
     QVector<EquipmentRecord> result;
-    if (!eligibleForReplacement(selected) || selected.stationId.trimmed().isEmpty())
+    if (!eligibleForReplacement(selected))
         return result;
 
     for (const EquipmentRecord &candidate : records) {
@@ -125,8 +134,7 @@ QVector<EquipmentRecord> compatibleReserveReplacements(
         return result;
 
     for (const EquipmentRecord &candidate : records) {
-        if (candidate.availability.compare(QStringLiteral("En réserve"), Qt::CaseInsensitive) != 0 ||
-            candidate.status.compare(QStringLiteral("Online"), Qt::CaseInsensitive) != 0 ||
+        if (!candidate.readySpare() ||
             !sameReplacementSpecification(candidate, selected))
             continue;
         result.append(candidate);
@@ -144,8 +152,8 @@ QVector<EquipmentRecord> filterEquipment(const QVector<EquipmentRecord> &records
         const bool reserveFilter = station == QStringLiteral("__RESERVE__");
         if ((!type.isEmpty() && r.type != type) ||
             (!station.isEmpty() && (reserveFilter ? r.availability != QStringLiteral("En réserve") : r.stationName != station)) ||
-            (!status.isEmpty() && r.status != status)) continue;
-        const QString haystack = normalized(r.serialNumber + " " + r.type + " " + r.model + " " + r.stationName + " " + r.location + " " + r.unit + " " + r.status + " " + r.availability);
+            (!status.isEmpty() && r.displayStatus() != status)) continue;
+        const QString haystack = normalized(r.serialNumber + " " + r.storedType() + " " + r.model + " " + r.stationName + " " + r.location + " " + r.unit + " " + r.displayStatus() + " " + availabilityLabel(r.effectiveAvailability()) + " " + r.station);
         if (std::all_of(words.begin(), words.end(), [&](const QString &word){ return haystack.contains(word); }))
             result.append(r);
     }
@@ -156,8 +164,8 @@ QVector<EquipmentRecord> filterEquipment(const QVector<EquipmentRecord> &records
         case 3: return r.stationName;
         case 4: return r.unit;
         case 5: return r.updated;
-        case 6: return r.availability;
-        case 7: return r.status;
+        case 6: return r.effectiveAvailability();
+        case 7: return r.displayStatus();
         default: return r.serialNumber;
         }
     };

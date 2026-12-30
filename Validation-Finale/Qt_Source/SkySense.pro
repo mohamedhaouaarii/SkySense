@@ -39,7 +39,7 @@ HEADERS += dashboard/dashboarddata.h dashboard/dashboardui.h dashboard/weatherda
 
 # Gestion des equipements (CRUD complet)
 SOURCES += equipement/equipement.cpp equipement/equipmentdata.cpp equipement/equipmentreport.cpp equipement/equipmentui.cpp
-HEADERS += equipement/equipement.h equipement/equipmentdata.h equipement/equipmentui.h
+HEADERS += equipement/equipmentcatalog.h equipement/marketsearch.h equipement/equipement.h equipement/equipmentdata.h equipement/equipmentui.h
 
 # Gestion des stations (CRUD complet, exports PDF) - meme connexion Oracle, meme fenetre, meme en-tete
 SOURCES += station/stationdata.cpp station/stationui.cpp station/localassignment.cpp
@@ -78,7 +78,7 @@ HEADERS += dashboard/stationdisplay.h dashboard/skyline.h dashboard/readingchart
 win32-g++:equals(QT_VERSION, 6.7.3):CONFIG(release, debug|release) {
     DESTDIR = "$$PWD/../Application"
 }
-DISTFILES += ../Application/weather-usb.ini.example \
+DISTFILES += ../Application/weather-usb.ini \
              ../Arduino/SkySenseDisplay/SkySenseDisplay.ino \
              ../Arduino/SkySenseWeatherLCD/SkySenseWeatherLCD.ino \
              ../Documentation/Guide-API.md \

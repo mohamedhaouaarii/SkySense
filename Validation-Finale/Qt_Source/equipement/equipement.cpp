@@ -101,7 +101,7 @@ void bindRecord(QSqlQuery &query, const EquipmentRecord &record)
 {
     query.bindValue(QStringLiteral(":serial"), record.serialNumber.trimmed());
     query.bindValue(QStringLiteral(":identifier"), record.id.trimmed());
-    query.bindValue(QStringLiteral(":type"), record.type.trimmed());
+    query.bindValue(QStringLiteral(":type"), record.storedType().trimmed());
     query.bindValue(QStringLiteral(":model"), record.model.trimmed());
     query.bindValue(QStringLiteral(":unit"), record.unit.trimmed());
     query.bindValue(QStringLiteral(":location"), nullableString(record.location));
@@ -150,7 +150,7 @@ bool Equipement::charger(QVector<EquipmentRecord> *records, QString *error) cons
         const QSqlRecord query = model->record(rowIndex);
         EquipmentRecord record;
         record.id = query.value(0).toString();
-        record.type = query.value(1).toString();
+        record.readType(query.value(1).toString());
         record.station = query.value(2).toString();
         record.location = query.value(3).toString();
         record.unit = query.value(4).toString();
@@ -310,7 +310,11 @@ bool Equipement::personnel(QVector<EquipmentPersonChoice> *people, QString *erro
     if (!db.isValid() || !db.isOpen())
         return false;
     QSqlQuery query(db);
-    if (!query.exec(QStringLiteral("SELECT ID_PERSONNEL, PRENOM, NOM FROM PERSONNEL ORDER BY UPPER(PRENOM), UPPER(NOM)")))
+    if (!query.exec(QStringLiteral("SELECT ID_PERSONNEL, PRENOM, NOM FROM PERSONNEL "
+        "WHERE UPPER(TRIM(STATUT)) IN ('ACTIVE','ACTIF','ACTIF(VE)') "
+        "AND (UPPER(TRIM(ROLE)) IN ('EQUIPEMENT','MAINTENANCE') OR "
+        "REGEXP_LIKE(FONCTION,'technici|technica|maintenance|equipement|equipment|instrumentation|équipement','i')) "
+        "ORDER BY UPPER(PRENOM), UPPER(NOM)")))
     {
         setQueryError(error, query);
         return false;
@@ -397,7 +401,7 @@ namespace
 {
 bool sameEquipmentRecord(const EquipmentRecord &a, const EquipmentRecord &b)
 {
-    return a.id == b.id && a.type == b.type && a.station == b.station && a.unit == b.unit &&
+    return a.id == b.id && a.storedType() == b.storedType() && a.station == b.station && a.unit == b.unit &&
            a.updated == b.updated && a.status == b.status && a.model == b.model &&
            a.serialNumber == b.serialNumber && a.photoBase64 == b.photoBase64 && a.location == b.location &&
             a.personnelId == b.personnelId && a.availability == b.availability &&
@@ -480,6 +484,7 @@ Equipement::Equipement(const EquipmentRecord &valeur)
 {
     this->id = valeur.id;
     this->type = valeur.type;
+    this->intendedUse = valeur.intendedUse;
     this->station = valeur.station;
     this->unit = valeur.unit;
     this->updated = valeur.updated;
@@ -499,6 +504,7 @@ EquipmentRecord Equipement::getDonnees() const
     EquipmentRecord valeur;
     valeur.id = this->id;
     valeur.type = this->type;
+    valeur.intendedUse = this->intendedUse;
     valeur.station = this->station;
     valeur.unit = this->unit;
     valeur.updated = this->updated;
@@ -518,6 +524,7 @@ void Equipement::setDonnees(const EquipmentRecord &valeur)
 {
     this->id = valeur.id;
     this->type = valeur.type;
+    this->intendedUse = valeur.intendedUse;
     this->station = valeur.station;
     this->unit = valeur.unit;
     this->updated = valeur.updated;
@@ -545,7 +552,7 @@ QSqlQueryModel *Equipement::statistiques(QString *error) const
     }
     model->setQuery(QStringLiteral("SELECT E.STATUT, (SELECT COUNT(*) FROM GERER G WHERE G.ID_PERSONNEL=E.ID_PERSONNEL), "
                                    "E.IDENTIFIANT_EQUIPEMENT, E.TYPE_EQUIPEMENT, TRIM(P.PRENOM || ' ' || P.NOM), "
-                                   "E.DATE_DERNIERE_MAJ, E.MODELE FROM EQUIPEMENT E LEFT JOIN PERSONNEL P ON P.ID_PERSONNEL=E.ID_PERSONNEL"), Connection::createInstance().database());
+                                   "E.DATE_DERNIERE_MAJ, E.MODELE, E.DISPONIBILITE, E.ID_STATION FROM EQUIPEMENT E LEFT JOIN PERSONNEL P ON P.ID_PERSONNEL=E.ID_PERSONNEL"), Connection::createInstance().database());
     if (model->lastError().isValid())
     {
         if (error)
