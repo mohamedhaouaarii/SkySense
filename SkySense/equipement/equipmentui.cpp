@@ -1,8 +1,17 @@
 #include "apptheme.h"
 #include "equipmentui.h"
+#include "replacementview.h"
+#include "stationlabels.h"
+#include <QButtonGroup>
+#include "appsession.h"
+#include "sensorhealth.h"
+#include "monitoring.h"
+#include <QPointer>
 #include "equipmentdata.h"
 #include "connection.h"
 #include <QFileDialog>
+#include <QSqlQuery>
+#include <QSqlError>
 #include <QFileInfo>
 #include <QDesktopServices>
 #include <QUrl>
@@ -22,6 +31,10 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QImageReader>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QStandardPaths>
 #include <QBuffer>
 #include <QCheckBox>
@@ -38,11 +51,17 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QMap>
+#include <QEventLoop>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPropertyAnimation>
 #include <QVariantAnimation>
 #include <QPushButton>
+#include <QProgressDialog>
+#include <QRegularExpression>
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -51,9 +70,14 @@
 #include <QTableWidget>
 #include <QTextCharFormat>
 #include <QToolButton>
+#include <QUrlQuery>
 #include <QVBoxLayout>
 #include <QtMath>
 #include <algorithm>
+#include <QTextDocumentFragment>
+#include <QTextBrowser>
+#include <QScreen>
+#include <QClipboard>
 #include <functional>
 
 namespace {
@@ -415,20 +439,6 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
     heading->addWidget(text(editing?"Update the identity, follow-up and status of this device."
                                    :"Register a new device and choose the staff member who follows it.","dialogSubtitle"));
     header->addLayout(heading,1);
-    if(editing) {
-        // En modification seulement : rappel de l'identifiant (cle primaire non modifiable).
-        auto *idBadge=new QFrame;
-        idBadge->setProperty("role","idBadge");
-        idBadge->setMinimumWidth(112);
-        auto *idLayout=new QVBoxLayout(idBadge);
-        idLayout->setContentsMargins(14,10,14,10);
-        idLayout->setSpacing(3);
-        idLayout->addWidget(text("EQUIPMENT ID","idCaption"));
-        auto *idValue=text(originalId,"idValue");
-        idValue->setObjectName("editedEquipmentId");
-        idLayout->addWidget(idValue);
-        header->addWidget(idBadge,0,Qt::AlignTop);
-    }
     layout->addLayout(header);
 
     auto *separator=new QFrame;
@@ -436,8 +446,18 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
     separator->setFixedHeight(1);
     layout->addWidget(separator);
 
-    auto *identifier=new QLineEdit; identifier->setObjectName("equipmentIdentifier"); identifier->setMaxLength(30);
-    identifier->setPlaceholderText(QString("e.g. %1").arg(inventory.nextId()));
+    QString generatedId = editing ? originalId : inventory.nextId();
+    if (!editing && oracle) {
+        QSqlQuery next(Connection::createInstance().database());
+        if (!next.exec(QStringLiteral("SELECT SEQ_EQUIPEMENT.NEXTVAL FROM DUAL")) || !next.next()) {
+            QMessageBox::critical(parent, "Equipment", "Unable to prepare a new equipment record. " + next.lastError().text());
+            return false;
+        }
+        const qlonglong number=next.value(0).toLongLong();
+        generatedId=QStringLiteral("EQP-%1").arg(number, 3, 10, QLatin1Char('0'));
+    }
+    auto *identifier=new QLineEdit(&dialog); identifier->setObjectName("equipmentIdentifier"); identifier->setMaxLength(30); identifier->hide();
+    identifier->setText(generatedId);
     identifier->setClearButtonEnabled(!editing);
     auto *type=new Selector;
     type->setFixedHeight(46);
@@ -454,6 +474,18 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
     for (const auto &person : followers) station->addItem(person.second,person.first);
     station->setEditable(false);
     station->setCurrentIndex(0);
+    // A serialised device may be deployed at one station; the same type can
+    // therefore appear at several stations with different serial numbers.
+    auto *deploymentStation=new Selector;
+    deploymentStation->setObjectName("equipmentStation");
+    deploymentStation->setFixedHeight(46);
+    deploymentStation->setMinimumWidth(0);
+    deploymentStation->addItem("Central reserve / not deployed", QVariant());
+    QString stationLoadError;
+    const QVector<EquipmentStationChoice> stations=inventory.stations(&stationLoadError);
+    for (const auto &site : stations) deploymentStation->addItem(site.second, site.first);
+    deploymentStation->setEditable(false);
+    deploymentStation->setCurrentIndex(0);
     auto *unit=new QLineEdit(unitForType(type->currentText()));
     unit->setReadOnly(true);
     auto *location=new QLineEdit;
@@ -464,6 +496,12 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
     status->setFixedHeight(46);
     status->setMinimumWidth(0);
     status->setObjectName("equipmentStatus"); status->addItems({"Online","Offline","Maintenance"});
+    auto *availability=new Selector;
+    availability->setFixedHeight(46);
+    availability->setMinimumWidth(0);
+    availability->setObjectName("equipmentAvailability");
+    for(const QString &key:QStringList{"Affecté","En réserve","Indisponible"})
+        availability->addItem(availabilityLabel(key),key);
     auto *model=new QLineEdit; model->setObjectName("equipmentModel"); model->setMaxLength(100);
     model->setPlaceholderText("e.g. Vaisala WXT536");
     auto *serial=new QLineEdit; serial->setObjectName("equipmentSerial"); serial->setMaxLength(80);
@@ -472,19 +510,32 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
     if(editing) {
         identifier->setText(record->id);
         identifier->setReadOnly(true);
-        identifier->setToolTip("The equipment identifier is the primary key and cannot be changed.");
+        identifier->setToolTip("Device ID cannot be changed.");
         type->setCurrentText(record->type);
+        unit->setText(record->unit);
         int followerIndex=record->personnelId>0?station->findData(record->personnelId):-1;
         if(followerIndex<0) followerIndex=station->findText(record->station,Qt::MatchFixedString);
         station->setCurrentIndex(followerIndex>0?followerIndex:0);
+        int deploymentIndex=record->stationId.isEmpty() ? 0 : deploymentStation->findData(record->stationId);
+        if(deploymentIndex<0) deploymentIndex=deploymentStation->findText(record->stationName,Qt::MatchFixedString);
+        deploymentStation->setCurrentIndex(deploymentIndex>=0?deploymentIndex:0);
         status->setCurrentText(record->status);
+        availability->setCurrentIndex(qMax(0,availability->findData(record->availability.trimmed())));
         model->setText(record->model);
         serial->setText(record->serialNumber);
-        location->setText(record->location);
+        location->setText(stationLocationLabel(record->location));
     }
 
+    auto syncDeployment=[deploymentStation,availability]{
+        const bool reserve=availability->currentData().toString()==QStringLiteral("En réserve");
+        deploymentStation->setEnabled(!reserve);
+        deploymentStation->setItemText(0,reserve?"Central reserve":"Not deployed");
+        if(reserve)deploymentStation->setCurrentIndex(0);
+    };
+    syncDeployment();
+    QObject::connect(availability,&QComboBox::currentIndexChanged,&dialog,syncDeployment);
     for(auto *editor:{identifier,model,serial,location}) QObject::connect(editor,&QLineEdit::textEdited,&dialog,[&dialog]{dialog.dirty=true;});
-    for(QComboBox *editor:{type,station,status}) QObject::connect(editor,&QComboBox::currentIndexChanged,&dialog,[&dialog]{dialog.dirty=true;});
+    for(QComboBox *editor:{type,station,deploymentStation,status,availability}) QObject::connect(editor,&QComboBox::currentIndexChanged,&dialog,[&dialog]{dialog.dirty=true;});
     auto field=[](const QString &caption,QWidget *editor,const QString &hint=QString(),bool required=false) {
         auto *container=new QWidget;
         container->setObjectName("dialogField");
@@ -496,6 +547,17 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
         column->addWidget(label);
         editor->setMinimumHeight(46);
         column->addWidget(editor);
+        auto *fieldError = new QLabel(container);
+        fieldError->setObjectName(editor->objectName() + "Error");
+        fieldError->setWordWrap(true);
+        fieldError->setStyleSheet("color:#c03945;font-size:12px;");
+        fieldError->hide();
+        column->addWidget(fieldError);
+        editor->setProperty("validationLabel", QVariant::fromValue<QObject *>(fieldError));
+        if (auto *line = qobject_cast<QLineEdit *>(editor))
+            QObject::connect(line, &QLineEdit::textChanged, fieldError, [fieldError] { fieldError->clear(); fieldError->hide(); });
+        if (auto *combo = qobject_cast<QComboBox *>(editor))
+            QObject::connect(combo, &QComboBox::currentIndexChanged, fieldError, [fieldError] { fieldError->clear(); fieldError->hide(); });
         if(!hint.isEmpty()) { auto *hintLabel=text(hint,"fieldHint"); hintLabel->setWordWrap(true); column->addWidget(hintLabel); }
         return container;
     };
@@ -533,7 +595,7 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
     auto refreshPhoto=[&photoData,photoPreview,photoHint,removePhoto,type]{
         photoPreview->setPixmap(equipmentPhoto(photoData,type->currentText(),QSize(142,110)));
         removePhoto->setEnabled(!photoData.isEmpty());
-        photoHint->setText(photoData.isEmpty()?"Optional · a type illustration is shown until you add a photo.\nPNG, JPG or WebP, up to 20 MB.":"Photo saved with this equipment.\nThe original file stays unchanged.");
+        photoHint->setText(photoData.isEmpty()?"Optional · PNG, JPG or WebP · Max 20 MB":"Photo attached");
     };
     refreshPhoto();
     QObject::connect(type,&QComboBox::currentTextChanged,&dialog,[refreshPhoto]{refreshPhoto();});
@@ -550,12 +612,11 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
     // 2. Identification.
     auto *identityCard=card("dialogSection");
     auto *identityLayout=new QVBoxLayout(identityCard); identityLayout->setContentsMargins(20,16,20,20); identityLayout->setSpacing(14);
-    identityLayout->addLayout(sectionHeader("equipment","Identification","The identifier and serial number identify the device in the inventory."));
+    identityLayout->addLayout(sectionHeader("equipment","Identification","Use the serial number on the device."));
     auto *identityGrid=new QGridLayout; identityGrid->setHorizontalSpacing(18); identityGrid->setVerticalSpacing(14);
-    identityGrid->addWidget(field("Equipment Identifier",identifier,editing?"Primary key · cannot be changed.":"Unique · letters, digits, - or _ (2–30 characters).",true),0,0);
-    identityGrid->addWidget(field("Serial Number",serial,"Unique within the inventory.",true),0,1);
-    identityGrid->addWidget(field("Equipment Type",type,QString(),true),1,0);
-    identityGrid->addWidget(field("Model",model,QString(),true),1,1);
+    identityGrid->addWidget(field("Serial number",serial,QString(),true),0,0);
+    identityGrid->addWidget(field("Type",type,QString(),true),0,1);
+    identityGrid->addWidget(field("Model",model,QString(),true),1,0);
     identityGrid->setAlignment(Qt::AlignTop);
     for(int i=0;i<identityGrid->count();++i) identityGrid->itemAt(i)->setAlignment(Qt::AlignTop);
     identityGrid->setColumnStretch(0,1); identityGrid->setColumnStretch(1,1);
@@ -565,15 +626,21 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
     // 3. Suivi et etat.
     auto *followCard=card("dialogSection");
     auto *followLayout=new QVBoxLayout(followCard); followLayout->setContentsMargins(20,16,20,20); followLayout->setSpacing(14);
-    followLayout->addLayout(sectionHeader("user","Follow-up and status","Each equipment item is followed by exactly one staff member."));
+    followLayout->addLayout(sectionHeader("user","Assignment and status","Assign one staff member per device."));
     auto *followGrid=new QGridLayout; followGrid->setHorizontalSpacing(18); followGrid->setVerticalSpacing(14);
     const QString followerHint=followers.isEmpty()
-        ?(followerLoadError.isEmpty()?QString("Add a staff member first: an equipment item must be followed by someone."):followerLoadError)
-        :QString("Responsible for the follow-up of this device.");
-    followGrid->addWidget(field("Followed by",station,followerHint,oracle),0,0);
-    followGrid->addWidget(field("Current Status",status,QString(),true),0,1);
-    followGrid->addWidget(field("Measurement Unit",unit,"Set automatically from the equipment type."),1,0);
-    followGrid->addWidget(field("Physical Location",location,"Optional · where the device is installed."),1,1);
+        ?(followerLoadError.isEmpty()?QString("Add a staff member first."):followerLoadError)
+        :QString("Manages this device.");
+    const QString stationHint=stations.isEmpty()
+        ? (stationLoadError.isEmpty() ? QStringLiteral("No station is available yet.") : stationLoadError)
+        : QStringLiteral("Required for assigned devices.");
+    followGrid->addWidget(field("Responsible staff",station,followerHint,true),0,0);
+    followGrid->addWidget(field("Station",deploymentStation,stationHint),0,1);
+    followGrid->addWidget(field("Status",status,QString(),true),1,0);
+    followGrid->addWidget(field("Availability",availability,
+        "Reserve devices are stored centrally.",true),1,1);
+    followGrid->addWidget(field("Unit",unit,"Based on device type."),2,0);
+    followGrid->addWidget(field("Location",location,"Optional installation site."),2,1);
     followGrid->setAlignment(Qt::AlignTop);
     for(int i=0;i<followGrid->count();++i) followGrid->itemAt(i)->setAlignment(Qt::AlignTop);
     followGrid->setColumnStretch(0,1); followGrid->setColumnStretch(1,1);
@@ -605,26 +672,34 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
     QObject::connect(cancelButton,&QPushButton::clicked,&dialog,&QDialog::reject);
     for(auto *editor:{identifier,model,serial,location}) QObject::connect(editor,&QLineEdit::textChanged,validation,&QLabel::clear);
     QObject::connect(station,&QComboBox::currentIndexChanged,validation,&QLabel::clear);
-    if(!editing) identifier->setFocus();
-    QObject::connect(saveButton,&QPushButton::clicked,&dialog,[&dialog,&photoData,identifier,model,serial,location,originalId,validation,type,station,unit,status,record,editing,save,oracle]{
+    QObject::connect(deploymentStation,&QComboBox::currentIndexChanged,validation,&QLabel::clear);
+    QObject::connect(availability,&QComboBox::currentIndexChanged,validation,&QLabel::clear);
+    if(!editing) serial->setFocus();
+    QObject::connect(saveButton,&QPushButton::clicked,&dialog,[&dialog,&photoData,identifier,model,serial,location,originalId,validation,type,station,deploymentStation,unit,status,availability,record,editing,save]{
         const QString idValue=identifier->text().trimmed().toUpper();
         const QString serialValue=serial->text().trimmed();
-        if(idValue.isEmpty()) { validation->setText("Enter the equipment identifier, for example "+identifier->placeholderText().mid(5)+"."); identifier->setFocus(); return; }
-        if(model->text().trimmed().isEmpty()||serialValue.isEmpty()) {
-            validation->setText("Enter both the model and serial number.");
-            (serialValue.isEmpty()?serial:model)->setFocus();
-            return;
+        auto showFieldError=[](QWidget *field, const QString &message) {
+            if (auto *label=qobject_cast<QLabel *>(field->property("validationLabel").value<QObject *>())) { label->setText(message); label->show(); }
+            field->setFocus();
+        };
+        if(serialValue.isEmpty()) { showFieldError(serial,"Serial number is required."); return; }
+        if(!QRegularExpression("^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$").match(serialValue).hasMatch()) {
+            showFieldError(serial,"Use letters, numbers, dots, hyphens, underscores or / only."); return;
         }
-        if(oracle && station->currentIndex()<=0) { validation->setText("Select the staff member who follows this equipment."); station->setFocus(); return; }
+        if(model->text().trimmed().isEmpty()) { showFieldError(model,"Model is required."); return; }
+        if(station->currentIndex()<=0) { showFieldError(station,"Select a staff member."); return; }
+        if(availability->currentData().toString()==QStringLiteral("Affecté") && deploymentStation->currentIndex()<=0) {
+            showFieldError(deploymentStation,"Select a station."); return;
+        }
         for(const auto &existing:equipmentRecords) {
             if(!editing && existing.id.compare(idValue,Qt::CaseInsensitive)==0) {
-                validation->setText("This identifier already exists. Enter a unique equipment identifier.");
+                validation->setText("The generated identifier is already used. Refresh the equipment list and retry.");
                 identifier->setFocus(); identifier->selectAll();
                 return;
             }
             if(existing.id!=originalId && existing.serialNumber.compare(serialValue,Qt::CaseInsensitive)==0) {
-                validation->setText("This serial number already exists. Enter a unique serial number.");
-                serial->setFocus(); serial->selectAll();
+                showFieldError(serial,"This serial number already exists. Enter a unique serial number.");
+                serial->selectAll();
                 return;
             }
         }
@@ -633,11 +708,14 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
         candidate.type=type->currentText();
         candidate.station=station->currentIndex()>0?station->currentText():QString();
         candidate.personnelId=station->currentIndex()>0?station->currentData().toInt():0;
+        candidate.stationId=deploymentStation->currentIndex()>0?deploymentStation->currentData().toString():QString();
+        candidate.stationName=deploymentStation->currentIndex()>0?deploymentStation->currentText():QString();
         candidate.unit=unit->text(); candidate.updated=QDateTime::currentDateTime().toString(Qt::ISODate);
         candidate.status=status->currentText(); candidate.model=model->text().trimmed();
+        candidate.availability=availability->currentData().toString();
         candidate.serialNumber=serialValue;
         candidate.photoBase64=photoData;
-        candidate.location=location->text().trimmed();
+        candidate.location=editing && !location->isModified()?record->location:location->text().trimmed();
         const QString check=validateEquipment({candidate});
         if(!check.isEmpty()) { validation->setText(check); return; }
         if(save && !save(candidate)) return;
@@ -649,20 +727,32 @@ bool showAddEquipmentDialog(QWidget *parent, EquipmentRecord *record, bool editi
 
 class EquipmentDelegate final : public QStyledItemDelegate {
 public:
+    QPointer<SensorHealth> health;
     using QStyledItemDelegate::QStyledItemDelegate;
     void paint(QPainter *p,const QStyleOptionViewItem &o,const QModelIndex &index) const override {
-        p->save(); p->setRenderHint(QPainter::Antialiasing); QRect r=o.rect; int col=index.column();
+        p->save(); p->setClipRect(o.rect,Qt::IntersectClip); p->setRenderHint(QPainter::Antialiasing); QRect r=o.rect; int col=index.column();
         p->fillRect(r,AppTheme::brush(*p, o.state.testFlag(QStyle::State_Selected)?QColor("#e5f4ff"):Qt::white)); p->setPen(AppTheme::pen(*p, QColor("#e5eef9"))); p->drawLine(r.bottomLeft(),r.bottomRight());
         QFont font("Segoe UI"); font.setPixelSize(13); p->setFont(font); p->setPen(AppTheme::pen(*p, navy));
         EquipmentRecord data;
-        const QString id=index.siblingAtColumn(1).data().toString();
+        const QString id=index.siblingAtColumn(1).data(Qt::UserRole).toString();
         for(const auto &record:equipmentRecords) if(record.id==id) { data=record; break; }
         const bool selected=o.state.testFlag(QStyle::State_Selected);
         if(col==0) {
             if(selected) p->fillRect(QRect(r.left(),r.top(),3,r.height()),AppTheme::brush(*p, blue));
             QRectF box(r.center().x()-8,r.center().y()-8,16,16); p->setPen(AppTheme::pen(*p, QPen(selected?blue:QColor("#8ca7d3"),1.3))); p->setBrush(AppTheme::brush(*p, selected?blue:Qt::white)); p->drawRoundedRect(box,3,3);
             if(selected) { p->translate(box.topLeft()); p->scale(16.0/24,16.0/24); symbol(*p,"check",Qt::white); }
-        } else if(col==1) { font.setBold(true); p->setFont(font); p->drawText(r.adjusted(10,0,-4,0),Qt::AlignVCenter,data.id);
+        } else if(col==1) {
+            const QString live=health && data.stationName=="Station Ariana"
+                ? health->signalFor(data.serialNumber) : QString();
+            font.setBold(true); p->setFont(font);
+            p->drawText(r.adjusted(10,0,-4,live.isEmpty()?0:-17),Qt::AlignVCenter,p->fontMetrics().elidedText(data.serialNumber,Qt::ElideMiddle,qMax(0,r.width()-14)));
+            if(!live.isEmpty()) {
+                font.setPixelSize(11); p->setFont(font);
+                const QColor color=live=="Online"?QColor("#047857"):live=="Offline"?QColor("#be123c"):
+                    live=="0 RPM"?QColor("#2563eb"):QColor("#a16207");
+                p->setPen(AppTheme::pen(*p,AppTheme::dark()?color.lighter(185):color));
+                p->drawText(r.adjusted(10,18,-4,0),Qt::AlignVCenter,live);
+            }
         } else if(col==2) {
             const int typeIndex=qMax(0,types.indexOf(data.type));
             const QColor tint=typeColor(data.type);
@@ -674,31 +764,17 @@ public:
             symbol(*p,typeIcons[typeIndex],AppTheme::dark()?tint.lighter(140):tint); p->restore();
             const QRect textArea=r.adjusted(50,0,-4,0);
             font.setWeight(QFont::DemiBold); p->setFont(font); p->setPen(AppTheme::pen(*p, navy));
-            if(data.model.trimmed().isEmpty()) p->drawText(textArea,Qt::AlignVCenter,data.type);
+            if(data.model.trimmed().isEmpty()) p->drawText(textArea,Qt::AlignVCenter,p->fontMetrics().elidedText(data.type,Qt::ElideRight,textArea.width()));
             else {
-                p->drawText(textArea.adjusted(0,4,0,-textArea.height()/2+2),Qt::AlignVCenter,data.type);
+                p->drawText(textArea.adjusted(0,4,0,-textArea.height()/2+2),Qt::AlignVCenter,p->fontMetrics().elidedText(data.type,Qt::ElideRight,textArea.width()));
                 QFont small=font; small.setWeight(QFont::Normal); small.setPixelSize(11); p->setFont(small); p->setPen(AppTheme::pen(*p, muted));
                 p->drawText(textArea.adjusted(0,textArea.height()/2,0,-4),Qt::AlignVCenter,QFontMetrics(small).elidedText(data.model,Qt::ElideRight,textArea.width()));
             }
         } else if(col==3) {
-            const QString follower=data.station.section('\n',0,0).trimmed(), detail=data.station.section('\n',1,1).trimmed();
-            font.setBold(!follower.isEmpty()); p->setFont(font);
-            if(follower.isEmpty()) { p->setPen(AppTheme::pen(*p, muted)); p->drawText(r.adjusted(10,0,-4,0),Qt::AlignVCenter,QStringLiteral("Not followed")); }
-            else if(detail.isEmpty()) {
-                static const QStringList avatarColors{"#2f6fe0","#0ea5a4","#7c3aed","#db2777","#f59e0b","#16a34a"};
-                const QColor avatar(avatarColors[qHash(follower)%avatarColors.size()]);
-                QString initials; for(const QString &part:follower.split(' ',Qt::SkipEmptyParts)) if(initials.size()<2) initials+=part.left(1).toUpper();
-                const QRectF circle(r.left()+10,r.center().y()-14,28,28);
-                QColor fill=avatar; fill.setAlpha(AppTheme::dark()?90:40);
-                p->setPen(Qt::NoPen); p->setBrush(fill); p->drawEllipse(circle);
-                QFont badgeFont=font; badgeFont.setPixelSize(11); badgeFont.setBold(true); p->setFont(badgeFont);
-                p->setPen(AppTheme::dark()?avatar.lighter(160):avatar.darker(110)); p->drawText(circle,Qt::AlignCenter,initials);
-                p->setFont(font); p->setPen(AppTheme::pen(*p, navy)); p->drawText(r.adjusted(48,0,-4,0),Qt::AlignVCenter,follower);
-            }
-            else {
-                p->drawText(r.adjusted(10,3,-4,-r.height()/2+2),Qt::AlignVCenter,follower);
-                font.setBold(false); p->setFont(font); p->setPen(AppTheme::pen(*p, muted)); p->drawText(r.adjusted(10,r.height()/2-1,-4,-3),Qt::AlignVCenter,detail);
-            }
+            const QString station=deploymentLabel(data);
+            font.setBold(!data.stationName.trimmed().isEmpty()); p->setFont(font);
+            p->setPen(AppTheme::pen(*p,data.stationName.trimmed().isEmpty()?muted:navy));
+            p->drawText(r.adjusted(10,0,-5,0),Qt::AlignVCenter,QFontMetrics(font).elidedText(station,Qt::ElideRight,r.width()-18));
         } else if(col==4) { p->setPen(AppTheme::pen(*p, muted)); p->drawText(r.adjusted(10,0,0,0),Qt::AlignVCenter,data.unit.trimmed().isEmpty()?QString::fromUtf8("—"):data.unit);
         } else if(col==5) {
             const QDateTime when=QDateTime::fromString(data.updated,Qt::ISODate);
@@ -713,6 +789,17 @@ public:
                 p->drawText(area.adjusted(0,area.height()/2,0,-4),Qt::AlignVCenter,when.toString("HH:mm")+QString::fromUtf8("  ·  ")+age);
             }
         } else if(col==6) {
+            const QString availability=data.availability.trimmed().isEmpty()?QStringLiteral("Affecté"):data.availability;
+            const bool reserve=availability==QStringLiteral("En réserve");
+            const bool unavailable=availability==QStringLiteral("Indisponible");
+            const QColor ink=reserve?QColor("#0f766e"):unavailable?QColor("#b45309"):QColor("#2563eb");
+            const QColor fill=reserve?QColor("#ccfbf1"):unavailable?QColor("#fef3c7"):QColor("#dbeafe");
+            const QRectF badge(r.center().x()-51,r.center().y()-13,102,26);
+            p->setPen(AppTheme::pen(*p, Qt::NoPen)); p->setBrush(AppTheme::brush(*p, AppTheme::dark()?ink.darker(230):fill));
+            p->drawRoundedRect(badge,13,13);
+            font.setWeight(QFont::DemiBold); font.setPixelSize(11); p->setFont(font); p->setPen(AppTheme::pen(*p, AppTheme::dark()?ink.lighter(175):ink));
+            p->drawText(badge.adjusted(5,0,-5,0),Qt::AlignCenter,availabilityLabel(availability));
+        } else if(col==7) {
             const bool offline=data.status=="Offline", maintenance=data.status=="Maintenance";
             QRectF badge(r.center().x()-59,r.center().y()-14,118,28);
             QColor halo=offline?QColor("#ef4444"):maintenance?QColor("#d97706"):QColor("#16a34a");
@@ -739,22 +826,23 @@ public:
         p->restore();
     }
 };
-enum class PdfExportScope { Cancelled, All, Selected };
+enum class PdfExportScope { Cancelled, All, Selected, OutOfStock };
 
 PdfExportScope choosePdfExportScope(QWidget *parent) {
     QDialog dialog(parent); dialog.setObjectName("equipmentExportScopeDialog"); dialog.setWindowTitle("Export equipment report"); dialog.setMinimumSize(510,270); dialog.setAttribute(Qt::WA_StyledBackground,true);
     dialog.setStyleSheet("QDialog#equipmentExportScopeDialog { background:#ffffff; color:#091b40; } QLabel#exportScopeTitle { color:#091b40; font-size:22px; font-weight:700; } QLabel#exportScopeHint { color:#5d77ad; font-size:13px; } QPushButton { min-height:38px; }");
     auto *layout=new QVBoxLayout(&dialog); layout->setContentsMargins(30,28,30,26); layout->setSpacing(12);
-    auto *title=new QLabel("What would you like to export?"); title->setObjectName("exportScopeTitle"); layout->addWidget(title);
-    auto *hint=new QLabel("Export the complete equipment inventory, or choose only the equipment records needed for this report."); hint->setObjectName("exportScopeHint"); hint->setWordWrap(true); layout->addWidget(hint);
+    auto *title=new QLabel("Export PDF"); title->setObjectName("exportScopeTitle"); layout->addWidget(title);
     layout->addSpacing(6); auto *buttons=new QHBoxLayout; buttons->setSpacing(10);
-    auto *all=button("Export all equipment","export",true); all->setObjectName("exportAllEquipmentButton");
-    auto *selected=button("Choose equipment","",false); selected->setObjectName("chooseEquipmentForExportButton");
+    auto *all=button("Export all","export",true); all->setObjectName("exportAllEquipmentButton");
+    auto *selected=button("Select devices","",false); selected->setObjectName("chooseEquipmentForExportButton");
+    auto *stock=button("Out of stock","",false); stock->setObjectName("exportOutOfStockButton");
     auto *cancel=button("Cancel","",false); cancel->setObjectName("cancelEquipmentExportScopeButton");
-    buttons->addWidget(all,1); buttons->addWidget(selected,1); buttons->addWidget(cancel); layout->addLayout(buttons);
+    buttons->addWidget(all,1); buttons->addWidget(selected,1); buttons->addWidget(stock,1); buttons->addWidget(cancel); layout->addLayout(buttons);
     PdfExportScope result=PdfExportScope::Cancelled;
     QObject::connect(all,&QPushButton::clicked,&dialog,[&]{result=PdfExportScope::All;dialog.accept();});
     QObject::connect(selected,&QPushButton::clicked,&dialog,[&]{result=PdfExportScope::Selected;dialog.accept();});
+    QObject::connect(stock,&QPushButton::clicked,&dialog,[&]{result=PdfExportScope::OutOfStock;dialog.accept();});
     QObject::connect(cancel,&QPushButton::clicked,&dialog,&QDialog::reject);
     return dialog.exec()==QDialog::Accepted?result:PdfExportScope::Cancelled;
 }
@@ -765,11 +853,11 @@ QVector<EquipmentRecord> chooseEquipmentForPdf(QWidget *parent,const QVector<Equ
     auto *layout=new QVBoxLayout(&dialog); layout->setContentsMargins(28,24,28,24); layout->setSpacing(12);
     auto *title=text("Choose equipment for the PDF","sectionTitle"); title->setObjectName("exportSelectionTitle"); layout->addWidget(title);
     auto *hint=text("Select the equipment records to include. The report will contain only the selected equipment and its related monitoring profile.","smallMuted"); hint->setWordWrap(true); layout->addWidget(hint);
-    auto *searchField=search("Search by ID, type, staff, model or serial number..."); searchField->setObjectName("exportEquipmentSearch"); searchField->setClearButtonEnabled(true); layout->addWidget(searchField);
+    auto *searchField=search("Search by serial number, type, model or location..."); searchField->setObjectName("exportEquipmentSearch"); searchField->setClearButtonEnabled(true); layout->addWidget(searchField);
     auto *list=new QListWidget; list->setObjectName("exportEquipmentSelectionList"); list->setAlternatingRowColors(true); list->setSelectionMode(QAbstractItemView::NoSelection); layout->addWidget(list,1);
     for(const auto &record:records) {
-        const QString label=QString("%1  |  %2  |  %3  |  %4").arg(record.id,record.type,record.station.section('\n',0,0),record.model);
-        auto *item=new QListWidgetItem(label,list); item->setData(Qt::UserRole,record.id); item->setData(Qt::UserRole+1,(record.id+" "+record.type+" "+record.station+" "+record.model+" "+record.serialNumber).toLower());
+        const QString label=QString("%1  |  %2  |  %3  |  %4").arg(record.serialNumber,record.type,deploymentLabel(record),record.model);
+        auto *item=new QListWidgetItem(label,list); item->setData(Qt::UserRole,record.id); item->setData(Qt::UserRole+1,(record.serialNumber+" "+record.type+" "+record.model+" "+record.stationName+" "+record.location).toLower());
         item->setFlags(Qt::ItemIsEnabled|Qt::ItemIsUserCheckable); item->setCheckState(Qt::Unchecked); item->setToolTip(record.serialNumber+" - "+record.status);
     }
     auto *selectionInfo=text("0 equipment selected","smallMuted"); selectionInfo->setObjectName("exportSelectionCount"); layout->addWidget(selectionInfo);
@@ -786,6 +874,7 @@ QVector<EquipmentRecord> chooseEquipmentForPdf(QWidget *parent,const QVector<Equ
     QVector<EquipmentRecord> selected; for(const auto &record:records) if(ids.contains(record.id)) selected.append(record); return selected;
 }
 
+
 class EquipmentTable final : public QTableWidget {
 public:
     QString query, typeFilter, stationFilter, statusFilter;
@@ -793,9 +882,9 @@ public:
     bool ascending=true;
     std::function<void(const QString &)> changed;
     std::function<void()> selectionChanged;
-    EquipmentTable():QTableWidget(0,8) {
+    explicit EquipmentTable(SensorHealth *health=nullptr):QTableWidget(0,9) {
         setObjectName("equipmentTable");
-        setHorizontalHeaderLabels({"","ID","Type","Followed by","Unit","Last Update","Status","Actions"});
+        setHorizontalHeaderLabels({"","Serial no.","Type / model","Station","Unit","Updated","Availability","Saved status","Actions"});
         verticalHeader()->hide(); verticalHeader()->setDefaultSectionSize(52);
         horizontalHeader()->setFixedHeight(38);
         horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);
@@ -803,7 +892,9 @@ public:
         horizontalHeader()->setSectionsClickable(true);
         horizontalHeader()->setSortIndicatorShown(true);
         horizontalHeader()->setSortIndicator(1,Qt::AscendingOrder);
-        setItemDelegate(new EquipmentDelegate(this)); setShowGrid(false);
+        auto *delegate=new EquipmentDelegate(this);
+        delegate->health=health;
+        setItemDelegate(delegate); setShowGrid(false);
         setSelectionMode(QAbstractItemView::SingleSelection); setSelectionBehavior(QAbstractItemView::SelectRows);
         setEditTriggers(QAbstractItemView::NoEditTriggers); setFocusPolicy(Qt::StrongFocus);
         setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -815,7 +906,7 @@ public:
         QObject::connect(statusAnimation,&QVariantAnimation::valueChanged,this,[this](const QVariant &value){equipmentStatusPulse=value.toReal(); viewport()->update();});
         statusAnimation->start();
         QObject::connect(horizontalHeader(),&QHeaderView::sectionClicked,this,[this](int column){
-            if(column<1 || column>6) return;
+            if(column<1 || column>7) return;
             ascending=column==sortColumn?!ascending:true; sortColumn=column;
             horizontalHeader()->setSortIndicator(column,ascending?Qt::AscendingOrder:Qt::DescendingOrder);
             refresh();
@@ -825,7 +916,9 @@ public:
         refresh();
     }
     QString selectedId() const {
-        return currentRow()>=0 && item(currentRow(),1) && !selectedItems().isEmpty() ? item(currentRow(),1)->text() : QString();
+        const QModelIndexList rows=selectionModel()->selectedRows();
+        const int row=rows.isEmpty() ? -1 : rows.first().row();
+        return row>=0 && item(row,1) ? item(row,1)->data(Qt::UserRole).toString() : QString();
     }
     void refresh(const QString &preferredId=QString()) {
         const QString keep=preferredId.isEmpty()?selectedId():preferredId;
@@ -836,27 +929,30 @@ public:
             int selected=-1;
             for(int row=0;row<visible.size();++row) {
                 const auto &r=visible[row];
-                const QStringList fields{"",r.id,r.type,r.station.trimmed().isEmpty()?QStringLiteral("Not followed"):r.station,r.unit,r.updated,r.status,""};
-                for(int c=0;c<8;++c) {
+                const QStringList fields{"",r.serialNumber,r.type,deploymentLabel(r),r.unit,r.updated,
+                                         availabilityLabel(r.availability.trimmed()),r.status,""};
+                for(int c=0;c<9;++c) {
                     auto *cell=new QTableWidgetItem(fields[c]);
-                    cell->setToolTip(r.id+" | "+r.model+" | "+r.serialNumber);
+                    cell->setToolTip(c==2 ? r.type+" · "+r.model : fields[c]);
+                    if(c==1) cell->setData(Qt::UserRole,r.id);
                     setItem(row,c,cell);
                 }
                 auto *actions=new QWidget;
                 auto *layout=new QHBoxLayout(actions); layout->setContentsMargins(3,3,3,3); layout->setSpacing(4);
+                layout->setAlignment(Qt::AlignCenter);
                 for(const QString &name:{QString("edit"),QString("delete")}) {
                     auto *action=new QToolButton;
                     action->setObjectName(name=="edit"?"editEquipmentButton":"deleteEquipmentButton");
                     action->setIcon(icon(name,name=="edit"?blue:QColor("#e5484d")));
-                    action->setFixedSize(30,30); action->setToolTip(name+" "+r.id);
-                    action->setAccessibleName(name+" "+r.id);
+                    action->setFixedSize(30,30); action->setToolTip(name+" "+r.serialNumber);
+                    action->setAccessibleName(name+" "+r.serialNumber);
                     const QString id=r.id;
                     QObject::connect(action,&QToolButton::clicked,this,[this,id,name]{
                         if(name=="edit") editEquipment(id); else deleteEquipment(id);
                     });
                     layout->addWidget(action);
                 }
-                layout->addStretch(); setCellWidget(row,7,actions);
+                layout->addStretch(); setCellWidget(row,8,actions);
                 if(r.id==keep) selected=row;
             }
             if(selected>=0) selectRow(selected);
@@ -874,14 +970,14 @@ public:
     }
     void addEquipment(const EquipmentRecord &r) {
         auto candidate=equipmentRecords; candidate.append(r);
-        commit(candidate,r.id+" added and saved.",r.id);
+        commit(candidate,r.serialNumber+" added and saved.",r.id);
     }
     void editEquipment(const QString &id) {
         const int index=findRecord(id); if(index<0) return;
         EquipmentRecord record=equipmentRecords[index];
         showAddEquipmentDialog(this,&record,true,[this,index,id](const EquipmentRecord &updated){
             auto candidate=equipmentRecords; candidate[index]=updated;
-            return commit(candidate,id+" updated and saved.",id);
+            return commit(candidate,updated.serialNumber+" updated and saved.",id);
         });
     }
     void deleteEquipment(const QString &id) {
@@ -892,12 +988,12 @@ public:
         confirmation.setWindowTitle("Confirm equipment deletion");
         confirmation.setIcon(QMessageBox::Warning); confirmation.setTextFormat(Qt::RichText);
         confirmation.setIconPixmap(equipmentPhoto(record.photoBase64,record.type,QSize(110,96)));
-        confirmation.setText(QString("<span style='font-size:16px;font-weight:700;color:#102448;'>Delete %1?</span>").arg(record.id.toHtmlEscaped()));
+        confirmation.setText(QString("<span style='font-size:16px;font-weight:700;color:#102448;'>Delete serial number %1?</span>").arg(record.serialNumber.toHtmlEscaped()));
         const auto row=[](const QString &label,const QString &value){
             return QString("<tr><td style='color:#5b6f8f;padding-right:14px;'>%1</td><td style='color:#14234b;font-weight:600;'>%2</td></tr>").arg(label,value.toHtmlEscaped());
         };
         confirmation.setInformativeText("<table>"+row("Type",record.type)+row("Model",record.model)+row("Serial number",record.serialNumber)
-            +row("Followed by",record.station.simplified())+row("Status",record.status)+"</table>"
+             +row("Station",deploymentLabel(record))+row("Status",record.status)+"</table>"
             "<p style='color:#b42318;margin-top:10px;'>This removes the equipment from the inventory. This action cannot be undone.</p>");
         auto *remove=confirmation.addButton("Delete equipment",QMessageBox::DestructiveRole);
         remove->setObjectName("confirmDeleteEquipmentButton");
@@ -914,7 +1010,7 @@ public:
         confirmation.exec();
         if(confirmation.clickedButton()!=remove) return;
         auto candidate=equipmentRecords; candidate.removeAt(index);
-        commit(candidate,id+" deleted. Inventory saved.");
+        commit(candidate,record.serialNumber+" deleted. Inventory saved.");
     }
 protected:
     void resizeEvent(QResizeEvent *e) override { QTableWidget::resizeEvent(e); updateTableGeometry(); }
@@ -924,12 +1020,13 @@ private:
         return -1;
     }
     void updateTableGeometry() {
-        const int widths[]{36,100,170,160,74,188,134,84};
-        const bool narrow=viewport()->width()<900;
+        const int widths[]{32,130,160,134,65,155,110,126,86};
+        const bool narrow=viewport()->width()<998;
         setColumnHidden(4,narrow); setColumnHidden(5,narrow);
-        int total=0; for(int c=0;c<8;++c) if(!isColumnHidden(c)) total+=widths[c];
+        setColumnHidden(3,viewport()->width()<778);
+        int total=0; for(int c=0;c<9;++c) if(!isColumnHidden(c)) total+=widths[c];
         const int extra=qMax(0,viewport()->width()-total);
-        for(int c=0;c<8;++c) setColumnWidth(c,widths[c]+(c==2||c==3?extra/2:0));
+        for(int c=0;c<9;++c) setColumnWidth(c,widths[c]+(c==2?(isColumnHidden(3)?extra:extra-extra/2):c==3?extra/2:0));
         setFixedHeight(40+qMax(2,qMin(rowCount(),15))*52+18); // toute la liste visible jusqu'a 15 equipements
     }
 };
@@ -1033,13 +1130,19 @@ protected:
 
 void showEquipmentStatistics(QWidget *parent, const QVector<EquipmentRecord> &records)
 {
-    QMap<QString,int> byStatus, byType, byStation;
-    int attention=0,assigned=0,stale=0;
+    QMap<QString,int> byStatus, byType, byStation, byAvailability;
+    for (const QString &type : types) byType.insert(type, 0);
+    int attention=0,assigned=0,inReserve=0,unavailable=0,stale=0;
     for(const auto &record:records) {
         ++byStatus[record.status]; ++byType[record.type];
-        const QString station=record.station.section('\n',0,0).trimmed();
-        ++byStation[station.isEmpty()?QStringLiteral("Not followed"):station];
-        if(!station.isEmpty()) ++assigned;
+        const QString availability=record.availability.trimmed().isEmpty()
+            ? QStringLiteral("Affecté") : record.availability;
+        ++byAvailability[availability];
+        ++byStation[deploymentLabel(record)];
+        const QString follower=record.station.section('\n',0,0).trimmed();
+        if(!follower.isEmpty()) ++assigned;
+        if(availability==QStringLiteral("En réserve")) ++inReserve;
+        else if(availability==QStringLiteral("Indisponible")) ++unavailable;
         const EquipmentAssessment assessment=assessEquipment(record);
         if(assessment.needsReview) ++attention;
         if(assessment.daysSinceUpdate>=EquipmentUpdateReviewDays || assessment.daysSinceUpdate<0) ++stale;
@@ -1076,14 +1179,16 @@ void showEquipmentStatistics(QWidget *parent, const QVector<EquipmentRecord> &re
     }
     legend->addStretch();
     auto *statusSummary=text(records.isEmpty()?"Add equipment to start monitoring operational status."
-        :QString("%1 of %2 devices need a review based on status or update freshness.").arg(attention).arg(records.size()),"smallMuted");
+        :QString("Devices to review · %1 of %2").arg(attention).arg(records.size()),"smallMuted");
     statusSummary->setWordWrap(true); legend->addWidget(statusSummary); heroLayout->addLayout(legend,1);
     auto *divider=new QFrame; divider->setFrameShape(QFrame::VLine); divider->setStyleSheet("color:#e5edf7;"); heroLayout->addWidget(divider);
     auto *insights=new QVBoxLayout; insights->setSpacing(7); insights->addWidget(text("Action overview","detailTitle"));
-    const QString freshnessLine=QString("%1 need an update review").arg(stale);
-    const QString assignmentLine=QString("%1 followed  ·  %2 not followed").arg(assigned).arg(qMax(0,records.size()-assigned));
-    for(const auto &item:QVector<QPair<QString,QString>>{{"Review queue",QString("%1 device(s)").arg(attention)},
-            {"Update freshness",freshnessLine},{"Follow-up coverage",assignmentLine}}) {
+    const QString freshnessLine=QString("%1 overdue").arg(stale);
+    const QString assignmentLine=QString("%1 assigned · %2 unassigned").arg(assigned).arg(qMax(0,records.size()-assigned));
+    const QString availabilityLine=QString("%1 assigned  ·  %2 in reserve  ·  %3 unavailable")
+        .arg(byAvailability.value(QStringLiteral("Affecté"))).arg(inReserve).arg(unavailable);
+    for(const auto &item:QVector<QPair<QString,QString>>{{"Review queue",QString::number(attention)},
+            {"Updates",freshnessLine},{"Stock availability",availabilityLine},{"Staff assignments",assignmentLine}}) {
         auto *tile=new QFrame; tile->setProperty("role","insightTile"); auto *tileLayout=new QVBoxLayout(tile); tileLayout->setContentsMargins(10,6,10,6); tileLayout->setSpacing(1);
         tileLayout->addWidget(text(item.first,"smallMuted")); tileLayout->addWidget(text(item.second,"detailTitle")); insights->addWidget(tile);
     }
@@ -1091,7 +1196,7 @@ void showEquipmentStatistics(QWidget *parent, const QVector<EquipmentRecord> &re
 
     auto *charts=new QGridLayout; charts->setHorizontalSpacing(12); charts->setVerticalSpacing(12);
     auto *byTypeCard=card("detail"); auto *typeLayout=new QVBoxLayout(byTypeCard); typeLayout->setContentsMargins(12,10,12,12); typeLayout->addWidget(new EquipmentBarChart("Equipment by type",pairs(byType),QColor("#287bea")));
-    auto *byStationCard=card("detail"); auto *stationLayout=new QVBoxLayout(byStationCard); stationLayout->setContentsMargins(12,10,12,12); stationLayout->addWidget(new EquipmentBarChart("Equipment by responsible staff · top 5",stationValues,QColor("#8560e8")));
+    auto *byStationCard=card("detail"); auto *stationLayout=new QVBoxLayout(byStationCard); stationLayout->setContentsMargins(12,10,12,12); stationLayout->addWidget(new EquipmentBarChart("Equipment by station · top 5",stationValues,QColor("#8560e8")));
     charts->addWidget(byTypeCard,0,0); charts->addWidget(byStationCard,0,1); charts->setColumnStretch(0,1); charts->setColumnStretch(1,1); layout->addLayout(charts,1);
     auto *footer=new QHBoxLayout; footer->addWidget(text("Counts reflect current records; no historical trend is inferred.","smallMuted"),1);
     auto *close=button("Close",""); close->setObjectName("closeEquipmentStatisticsButton"); footer->addWidget(close); layout->addLayout(footer);
@@ -1099,15 +1204,24 @@ void showEquipmentStatistics(QWidget *parent, const QVector<EquipmentRecord> &re
 }
 
 
+
 class EquipmentDetailsPanel final : public QFrame {
+    Monitoring::Diagnostic *diagnostic=nullptr;
 public:
+    QPushButton *back=new QPushButton("←  Back");
     explicit EquipmentDetailsPanel(QWidget *parent=nullptr):QFrame(parent) {
         setObjectName("equipmentHealth"); setProperty("role","card");
         auto *box=new QVBoxLayout(this); box->setContentsMargins(14,12,14,12); box->setSpacing(10);
+        back->setObjectName("backToEquipment");
+        back->setCursor(Qt::PointingHandCursor);
+        back->setToolTip("Close details and return to the equipment list");
+        back->setAccessibleName("Back to equipment");
+        back->setStyleSheet("QPushButton{background:#edf4ff;color:#1853ba;border:1px solid #c6dcfa;border-radius:8px;padding:7px 15px;font:600 13px 'Segoe UI';}QPushButton:hover,QPushButton:focus{background:#dceaff;border-color:#3575db;}");
+        box->addWidget(back,0,Qt::AlignLeft);
         auto *banner=new QFrame; banner->setObjectName("equipmentDetailBanner");
         banner->setStyleSheet("QFrame#equipmentDetailBanner{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #0b3a7a,stop:0.55 #0d6efd,stop:1 #17b6c8);border-radius:14px;}"
                               "QLabel#equipmentDetailTitle{color:white;font-size:20px;font-weight:700;background:transparent;}"
-                              "QLabel#equipmentDetailSubtitle,QLabel#equipmentDetailUpdated{color:rgba(255,255,255,0.82);background:transparent;}");
+                              "QLabel#equipmentDetailSubtitle{color:rgba(255,255,255,0.82);background:transparent;}");
         auto *head=new QHBoxLayout(banner); head->setContentsMargins(18,14,18,14); head->setSpacing(14);
         bannerGlyph=new Glyph("thermometer",QColor("#7fd3ff"),50,true); head->addWidget(bannerGlyph);
         auto *copy=new QVBoxLayout; copy->setSpacing(1);
@@ -1115,12 +1229,11 @@ public:
         subtitle=text("Select an equipment item to view its recorded details.","smallMuted"); subtitle->setObjectName("equipmentDetailSubtitle"); copy->addWidget(subtitle); head->addLayout(copy,1);
         state=text("No selection","smallMuted"); state->setObjectName("equipmentHealthStatus"); state->setProperty("role","equipmentStatus"); state->setAlignment(Qt::AlignCenter); state->setFixedSize(124,30);
         auto *statusGlow=new QGraphicsDropShadowEffect(state); statusGlow->setBlurRadius(14); statusGlow->setOffset(0,1); statusGlow->setColor(QColor(22,163,74,38)); state->setGraphicsEffect(statusGlow); head->addWidget(state);
-        statusPulse=new QPropertyAnimation(statusGlow,"blurRadius",this); statusPulse->setDuration(1500);
-        statusPulse->setStartValue(10.0); statusPulse->setKeyValueAt(.5,19.0); statusPulse->setEndValue(10.0);
-        statusPulse->setEasingCurve(QEasingCurve::InOutSine); statusPulse->setLoopCount(-1);
-        updated=text("","smallMuted"); updated->setObjectName("equipmentDetailUpdated"); updated->setWordWrap(false); head->addWidget(updated); box->addWidget(banner);
+        box->addWidget(banner);
 
-        cardsGrid=new QGridLayout; cardsGrid->setSpacing(10); box->addLayout(cardsGrid);
+        diagnostic=new Monitoring::Diagnostic(this); box->addWidget(diagnostic);
+
+        cards=new QBoxLayout(QBoxLayout::TopToBottom); cards->setSpacing(12); box->addLayout(cards);
         auto *identity=card("detail"); identity->setObjectName("equipmentIdentityCard");
         auto *identityGrid=new QGridLayout(identity); identityGrid->setContentsMargins(12,10,12,10); identityGrid->setHorizontalSpacing(12); identityGrid->setVerticalSpacing(4);
         photoPreview=new QLabel;
@@ -1132,20 +1245,21 @@ public:
         photoCaption=text("Select an equipment item in the list to see its details.", "smallMuted");
         photoCaption->setWordWrap(true); photoRow->addWidget(photoCaption,1,Qt::AlignVCenter);
         identityGrid->addLayout(photoRow,0,0,1,2);
-        const QStringList labels{"Equipment ID","Type","Model","Serial Number","Followed by","Physical Location","Unit","Status","Last Update"};
+        const QStringList labels{"Serial no.","Type","Model","Station","Assigned to","Location","Unit","Availability","Status","Updated"};
         for(int i=0;i<labels.size();++i) {
             auto *name=text(labels[i],"smallMuted"); name->setFixedWidth(130); identityGrid->addWidget(name,i+1,0);
             identityValues << text(QString::fromUtf8("—"),"detailValue");
-            if(i!=7) { QFont strong=identityValues.last()->font(); strong.setWeight(QFont::DemiBold); identityValues.last()->setFont(strong); } // la pastille de statut garde son style
-            identityGrid->addWidget(identityValues.last(),i+1,1,Qt::AlignLeft);
+            if(i!=8) { QFont strong=identityValues.last()->font(); strong.setWeight(QFont::DemiBold); identityValues.last()->setFont(strong); } // la pastille de statut garde son style
+            identityValues.last()->setTextFormat(Qt::PlainText);
+            identityGrid->addWidget(identityValues.last(),i+1,1,i==8 ? Qt::Alignment(Qt::AlignLeft) : Qt::Alignment());
         }
-        identityValues[7]->setProperty("role","equipmentStatus"); identityValues[7]->setAlignment(Qt::AlignCenter); identityValues[7]->setFixedSize(124,28);
+        identityValues[8]->setProperty("role","equipmentStatus"); identityValues[8]->setAlignment(Qt::AlignCenter); identityValues[8]->setFixedSize(124,28);
         identityGrid->setColumnStretch(0,0); identityGrid->setColumnStretch(1,1);
 
         auto *recommendations=card("detail"); recommendations->setObjectName("equipmentRecommendationsCard");
         auto *recommendationLayout=new QVBoxLayout(recommendations); recommendationLayout->setContentsMargins(12,10,12,10); recommendationLayout->setSpacing(8);
-        recommendationLayout->addWidget(text("Operational Insights","detailTitle"));
-        const QStringList titles{"Update freshness","Recommended action","Follow-up workload"};
+        recommendationLayout->addWidget(text("Maintenance notes","detailTitle"));
+        const QStringList titles{"Last update","Next step","Staff workload"};
         const QStringList glyphs{"calendar","bulb","user"};
         const QColor colors[]{QColor("#0d47a1"),QColor("#ffaf00"),QColor("#7a4fd6")};
         for(int i=0;i<titles.size();++i) {
@@ -1155,30 +1269,30 @@ public:
             row->addLayout(copyRow,1); recommendationLayout->addLayout(row); recommendationLayout->addSpacing(6);
         }
         recommendationLayout->addStretch(1);
-        cardsGrid->setColumnStretch(0,1); cardsGrid->setColumnStretch(1,1);
-        cardsGrid->addWidget(identity,0,0); cardsGrid->addWidget(recommendations,0,1);
+        cards->addWidget(identity);
+        cards->addWidget(recommendations);
     }
-    void setEquipment(const EquipmentRecord *value) { selected=value?*value:EquipmentRecord{}; hasSelection=value; updatePanel(); }
+    void setEquipment(const EquipmentRecord *value) {
+        setVisible(value!=nullptr);
+        selected=value?*value:EquipmentRecord{}; hasSelection=value; updatePanel();
+        diagnostic->select(selected.serialNumber,selected.stationName,selected.status);
+
+    }
 protected:
     void resizeEvent(QResizeEvent *event) override {
         QFrame::resizeEvent(event);
-        const int columns=width()<900?1:2;
-        QWidget *identity=findChild<QWidget *>("equipmentIdentityCard");
-        QWidget *recommendations=findChild<QWidget *>("equipmentRecommendationsCard");
-        if(identity) cardsGrid->removeWidget(identity);
-        if(recommendations) cardsGrid->removeWidget(recommendations);
-        if(identity) cardsGrid->addWidget(identity,0,0);
-        if(recommendations) cardsGrid->addWidget(recommendations,0,columns==1?0:1);
-        cardsGrid->setColumnStretch(0,1); cardsGrid->setColumnStretch(1,columns==1?0:1);
+        const bool compact=width()<900;
+        cards->setDirection(compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        cards->setStretch(0,compact?0:1);
+        cards->setStretch(1,compact?0:1);
     }
 private:
     void updatePanel() {
         if(!hasSelection) {
-            if(statusPulse) statusPulse->stop();
-            subtitle->setText("Select an equipment item to view its recorded details."); state->setText("No selection"); updated->clear();
-            state->setProperty("tone","neutral"); identityValues[7]->setProperty("tone","neutral");
+            subtitle->setText("Select an equipment item to view its recorded details."); state->setText("No selection");
+            state->setProperty("tone","neutral"); identityValues[8]->setProperty("tone","neutral");
             state->style()->unpolish(state); state->style()->polish(state);
-            identityValues[7]->style()->unpolish(identityValues[7]); identityValues[7]->style()->polish(identityValues[7]);
+            identityValues[8]->style()->unpolish(identityValues[8]); identityValues[8]->style()->polish(identityValues[8]);
             photoPreview->setPixmap(QPixmap()); photoPreview->clear(); bannerGlyph->setSymbol("thermometer",QColor("#7fd3ff"));
             photoCaption->setText("Select an equipment item in the list to see its details.");
             for(QLabel *value:identityValues) value->setText("—");
@@ -1188,130 +1302,583 @@ private:
         const EquipmentAssessment assessment=assessEquipment(selected);
         const QColor color=selected.status=="Online"?QColor("#16a34a"):selected.status=="Offline"?QColor("#ef4444"):QColor("#d97706");
         const QString tone=selected.status=="Online"?"online":selected.status=="Offline"?"offline":"maintenance";
-        state->setText(selected.status); state->setProperty("tone",tone); identityValues[7]->setProperty("tone",tone);
+        state->setText(selected.status); state->setProperty("tone",tone); identityValues[8]->setProperty("tone",tone);
         state->style()->unpolish(state); state->style()->polish(state);
-        identityValues[7]->style()->unpolish(identityValues[7]); identityValues[7]->style()->polish(identityValues[7]);
+        identityValues[8]->style()->unpolish(identityValues[8]); identityValues[8]->style()->polish(identityValues[8]);
         if(auto *glow=qobject_cast<QGraphicsDropShadowEffect *>(state->graphicsEffect())) glow->setColor(QColor(color.red(),color.green(),color.blue(),42));
-        if(statusPulse && statusPulse->state()!=QAbstractAnimation::Running) statusPulse->start();
         const QDateTime updateDate=QDateTime::fromString(selected.updated,Qt::ISODate);
         const QString updateText=updateDate.isValid()?QLocale(QLocale::English).toString(updateDate,"dd MMM yyyy, HH:mm"):QStringLiteral("Not recorded");
-        subtitle->setText(QString("Equipment %1  ·  %2").arg(selected.id,selected.type));
+        subtitle->setText(QString("%1  ·  %2").arg(selected.serialNumber,selected.type));
         const QColor tint=typeColor(selected.type);
         bannerGlyph->setSymbol(typeIcons.value(types.indexOf(selected.type),"thermometer"),tint.lighter(130));
         photoPreview->setStyleSheet(QString("background:rgba(%1,%2,%3,0.12);border:1px solid rgba(%1,%2,%3,0.30);border-radius:10px;padding:4px;")
                                         .arg(tint.red()).arg(tint.green()).arg(tint.blue()));
-        updated->setText(assessment.freshness);
         photoCaption->setText(selected.photoBase64.isEmpty()
-            ? QStringLiteral("No photo yet. Add one with Edit.")
-            : QStringLiteral("Photo saved with this equipment record."));
+            ? QStringLiteral("No photo")
+            : QStringLiteral("Device photo"));
         photoPreview->setPixmap(equipmentPhoto(selected.photoBase64,selected.type,QSize(188,116)));
-        const QStringList identity{selected.id,selected.type,selected.model,selected.serialNumber,
-            selected.station.simplified().isEmpty()?QStringLiteral("Not followed"):selected.station.simplified(),
-            selected.location.isEmpty()?QStringLiteral("Not specified"):selected.location,
-            selected.unit.trimmed().isEmpty()?QStringLiteral("No unit"):selected.unit,selected.status,updateText};
+        const QStringList identity{selected.serialNumber,selected.type,selected.model,
+            deploymentLabel(selected),
+            selected.station.simplified().isEmpty()?QStringLiteral("Not assigned"):selected.station.simplified(),
+            selected.location.isEmpty()?QStringLiteral("Not specified"):stationLocationLabel(selected.location),
+            selected.unit.trimmed().isEmpty()?QStringLiteral("No unit"):selected.unit,
+            availabilityLabel(selected.availability.trimmed()),
+            selected.status,updateText};
         for(int i=0;i<identity.size();++i) identityValues[i]->setText(identity[i]);
         recommendationValues[0]->setText(assessment.freshness);
         recommendationValues[1]->setText(assessment.recommendation);
         const QString follower=selected.station.simplified();
         int followed=0; for(const auto &r:equipmentRecords) followed+=r.station.simplified()==follower;
-        recommendationValues[2]->setText(follower.isEmpty()?QStringLiteral("No staff member follows this equipment yet.")
-            :QString("%1 follows %2 equipment item%3.").arg(follower).arg(followed).arg(followed>1?"s":""));
+        recommendationValues[2]->setText(follower.isEmpty()?QStringLiteral("No staff assigned.")
+            :QString("%1 manages %2 device%3.").arg(follower).arg(followed).arg(followed>1?"s":""));
     }
-    QLabel *subtitle=nullptr,*state=nullptr,*updated=nullptr,*photoPreview=nullptr,*photoCaption=nullptr;
+    QLabel *subtitle=nullptr,*state=nullptr,*photoPreview=nullptr,*photoCaption=nullptr;
     Glyph *bannerGlyph=nullptr;
-    QPropertyAnimation *statusPulse=nullptr;
     QList<QLabel *> identityValues,recommendationValues;
-    QGridLayout *cardsGrid=nullptr;
+    QBoxLayout *cards=nullptr;
     EquipmentRecord selected;
     bool hasSelection=false;
 };
 struct ReplacementCandidate {
     EquipmentRecord record;
+    bool fromReserve=false;
 };
+
+struct MarketOffer {
+    QString title;
+    QString retailer;
+    QString price;
+    QString snippet;
+    QUrl url;
+    QString description;
+    QString match;
+    QString check;
+    QString contact;
+    qint64 millimes=0;
+    int fit=1;
+    bool available=false;
+    QUrl requestUrl;
+    QJsonObject product;
+};
+
+struct MarketSearchResult {
+    QVector<MarketOffer> offers;
+    QString query;
+
+    QStringList failed;
+    QString checkedAt;
+};
+
+
+QString normalizeMarketText(QString value)
+{
+    value=value.normalized(QString::NormalizationForm_D).toCaseFolded();
+    value.remove(QRegularExpression(QStringLiteral("[^\\p{L}\\p{N}]+")));
+    return value;
+}
+
+QString marketCategory(const EquipmentRecord &r)
+{
+    if(r.type=="Sky Camera") return "camera";
+    const auto model=normalizeMarketText(r.model+" "+r.type);
+    if(r.serialNumber=="AR-DHT11")return "DHT";
+    if(r.serialNumber=="AR-MH-RD")return "pluie";
+    if(r.serialNumber=="LCD-1602")return "1602";
+    if(model.contains("dht11") || model.contains("dht22") || model.contains("dht21")) return "DHT";
+    if(model.contains("mhrd") || model.contains("yl83")) return "pluie";
+    if(r.serialNumber=="AR-RPM" || model.contains("rpm")) return "capteur de vitesse";
+    if(model.contains("lcd") || model.contains("1602")) return "1602";
+    const QMap<QString,QString> categories{
+        {"Anemometer","anémomètre"},{"Rain Gauge","pluviomètre"},
+        {"Pyranometer","pyranomètre"},{"Barometer","baromètre"},
+        {"Weather Station","station météo"},{"Sky Camera","camera"}
+    };
+    return categories.value(r.type,r.type).trimmed();
+}
+
+struct Shop { QString name,host,contact; };
+// Public contact pages: seli.tn/contact-v1/, hobbystart.tn/contact/, didactico.tn/nous-contacter/
+const QVector<Shop> shops{
+    {"SELI","seli.tn","+216 92 168 725   •   +216 29 002 608\n8 rue Chedhly Kallela, 1er étage, Boumhel 2097"},
+    {"HobbyStart","hobbystart.tn","+216 22 974 387   •   contact@hobbystart.tn\n8 rue Benghazi, Lafayette, Tunis 1002"},
+    {"Didactico","didactico.tn","+216 54 776 776   •   contact@didactico.tn\nRue Mohamed Salah, Cité des Martyrs, Sfax"}
+};
+
+QVector<MarketOffer> fetchMarketOffers(const QString &term,QWidget *parent,QString *error,bool &cancelled,QStringList &failed)
+{
+    QNetworkAccessManager manager;
+    QEventLoop loop;
+    QProgressDialog progress("Comparing SELI, HobbyStart and Didactico…","Cancel",0,0,parent);
+    progress.setWindowTitle("SkySense | Compare suppliers");
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(0);
+    QUrlQuery query;
+    query.addQueryItem("search",QString::fromLatin1(QUrl::toPercentEncoding(term)));
+    query.addQueryItem("per_page","30");
+    QVector<QNetworkReply*> replies;
+    int remaining=shops.size();
+    for(const auto &shop:shops){
+        QUrl url("https://"+shop.host+"/wp-json/wc/store/v1/products");
+        url.setQuery(query);
+        QNetworkRequest request(url);
+        request.setAttribute(QNetworkRequest::CacheLoadControlAttribute,QNetworkRequest::AlwaysNetwork);
+        request.setAttribute(QNetworkRequest::CacheSaveControlAttribute,false);
+        request.setRawHeader("Cache-Control","no-cache");
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::SameOriginRedirectPolicy);
+        request.setRawHeader("Accept","application/json");
+        auto *reply=manager.get(request);
+        replies<<reply;
+        QObject::connect(reply,&QNetworkReply::finished,&loop,[&]{if(--remaining==0) loop.quit();});
+    }
+    QObject::connect(&progress,&QProgressDialog::canceled,&loop,&QEventLoop::quit);
+    QTimer::singleShot(11000,&loop,&QEventLoop::quit);
+    progress.show();
+    if(remaining) loop.exec();
+    cancelled=progress.wasCanceled();
+    progress.hide();
+    if(cancelled) return {};
+    QVector<MarketOffer> offers;
+    QSet<QUrl> seen;
+    failed.clear();
+    for(int i=0;i<replies.size();++i){
+        auto *reply=replies[i];
+        const auto &shop=shops[i];
+        const auto data=reply->isFinished() && reply->error()==QNetworkReply::NoError
+            ? QJsonDocument::fromJson(reply->readAll()) : QJsonDocument();
+        if(!data.isArray()){failed<<shop.name;continue;}
+        for(const auto &item:data.array()){
+            auto obj=item.toObject();
+            MarketOffer o;
+            o.requestUrl=reply->request().url();
+            o.product=obj;
+            o.url=QUrl(obj["permalink"].toString());
+            if(o.url.scheme()!="https" || o.url.host()!=shop.host || !o.url.userInfo().isEmpty() ||
+                !(o.url.path().startsWith("/product/") || o.url.path().startsWith("/produit/")) || seen.contains(o.url)) continue;
+            seen.insert(o.url);
+            o.title=QTextDocumentFragment::fromHtml(obj["name"].toString()).toPlainText().simplified();
+            if(o.title.isEmpty()) continue;
+            o.retailer=shop.name;o.contact=shop.contact;
+            const auto prices=obj["prices"].toObject();
+            int digits=prices["currency_minor_unit"].toInt(-1);
+            bool ok=false;
+            auto amount=prices["price"].toString().toLongLong(&ok);
+            o.price="Ask seller";
+            if(ok && amount>0 && amount<1000000000000LL && digits>=0 && digits<=3 && prices["currency_code"].toString()=="TND"){
+                while(digits++<3) amount*=10;
+                o.millimes=amount;
+                o.price=QString::number(amount/1000.0,'f',3)+" DT";
+                if(obj["type"].toString()=="variable"){o.price.prepend("From ");o.millimes=0;}
+            }
+            o.available=obj["is_in_stock"].toBool() && !obj["is_on_backorder"].toBool();
+            o.snippet=o.available?"In stock":obj["is_on_backorder"].toBool()?"Backorder":obj["is_in_stock"].isBool()?"Out of stock":"Stock unknown";
+            auto html=obj["short_description"].toString();
+            if(html.isEmpty())html=obj["description"].toString();
+            o.description=QTextDocumentFragment::fromHtml(html.left(12000)).toPlainText().simplified();
+            offers<<o;
+        }
+    }
+    if(failed.size()==shops.size()) *error="No supplier responded. Check your connection and try again.";
+    return offers;
+}
+
+void rankOffers(QVector<MarketOffer> &offers){
+    std::stable_sort(offers.begin(),offers.end(),[](const auto &a,const auto &b){
+        if(a.available!=b.available)return a.available;
+        if(a.fit!=b.fit)return a.fit<b.fit;
+        if(bool(a.millimes)!=bool(b.millimes))return a.millimes>0;
+        return a.millimes<b.millimes;
+    });
+}
+
+bool cameraProduct(const QString &title)
+{
+    const auto t=normalizeMarketText(title);
+    if(!t.contains("camera"))return false;
+    for(const auto &word:QStringList{"endoscope","microscope","imprimante","impression3d",
+            "objectif","connecteur","adaptateur","boitier","thermique","voiture","fichebnc"})
+        if(t.contains(word))return false;
+    return !t.startsWith("support") && !t.startsWith("nappe") && !t.startsWith("cable")
+        && !t.contains("cameranappe") && !t.contains("cameracable");
+}
+
+MarketSearchResult searchMarketForReplacement(const EquipmentRecord &equipment,
+                                               QWidget *parent,QString *error)
+{
+    MarketSearchResult result;
+    const QString category=marketCategory(equipment);
+    const bool camera=category=="camera";
+    QString model=equipment.model.simplified();
+    // Search by function even if an identical model is in stock.
+    if(QStringList{"DHT","pluie","capteur de vitesse","1602"}.contains(category)) model=category;
+    // Extract a reference like BMP280 from a longer model name such as Bosch BMP280.
+    const auto ref=QRegularExpression(R"(\b[A-Za-z]{2,}[-_]?\d{2,}[A-Za-z0-9]*\b)").match(model);
+    if(ref.hasMatch() && model!=category) model=ref.captured();
+    const QString token=normalizeMarketText(model);
+    bool cancelled=false;
+    if(token.size()>=3 && model.compare(category,Qt::CaseInsensitive)!=0) {
+        result.query=model;
+        const auto items=fetchMarketOffers(model,parent,error,cancelled,result.failed);
+        result.checkedAt=QDateTime::currentDateTime().toString("HH:mm:ss");
+        if(cancelled || !error->isEmpty()) return {};
+        for(const auto &offer:items) {
+            if(!normalizeMarketText(offer.title).contains(token)) continue;
+            if(camera && !cameraProduct(offer.title))continue;
+            auto matched=offer;matched.match="Model reference";matched.fit=0;
+            matched.check="The listing mentions the requested model. Confirm specifications and package contents.";
+            result.offers.append(matched);
+        }
+        if(!camera && std::any_of(result.offers.cbegin(),result.offers.cend(),[](const auto &o){return o.available;})){rankOffers(result.offers);return result;}
+    }
+    if(category.isEmpty()) { *error="Set the equipment type before searching."; return {}; }
+    result.query=!result.query.isEmpty()?result.query+" / "+category:category;
+
+    QStringList categoryFailed;
+    const auto items=fetchMarketOffers(category,parent,error,cancelled,categoryFailed);
+    for(const auto &name:categoryFailed) if(!result.failed.contains(name))result.failed<<name;
+    if(!cancelled && !error->isEmpty() && !result.offers.isEmpty()){
+        error->clear();result.failed=categoryFailed;rankOffers(result.offers);return result;
+    }
+    result.checkedAt=QDateTime::currentDateTime().toString("HH:mm:ss");
+    if(cancelled || !error->isEmpty()) return {};
+    for(auto offer:items) {
+        const auto t=normalizeMarketText(offer.title);
+        if(std::any_of(result.offers.cbegin(),result.offers.cend(),[&](const auto &x){return x.url==offer.url;}))continue;
+        if(camera){
+            if(!cameraProduct(offer.title)) continue;
+            const auto spec=normalizeMarketText(equipment.model);
+            const bool same=token.size()>=4 && token!="camera" && t.contains(token);
+            bool shared=false;
+            for(const auto &platform:QStringList{"raspberry","esp32","jetson","usb","csi"})
+                if(spec.contains(platform) && t.contains(platform)) shared=true;
+            offer.fit=same?0:shared?1:2;
+            offer.match=same?"Model reference":shared?"Similar platform":"Camera to verify";
+            offer.check="Check the connector, board support, resolution, field of view and outdoor protection. Sky monitoring suitability is unverified.";
+        } else if(category=="DHT"){
+            if(!t.contains("capteur") || (!t.contains("dht11") && !t.contains("dht22") && !t.contains("dht21")) ||
+               t.contains("esp8266") || t.contains("extension") || t.contains("kit")) continue;
+            const auto source=normalizeMarketText(equipment.model+" "+equipment.serialNumber+" "+equipment.type);
+            const bool same=t.contains(source.contains("dht22")?"dht22":source.contains("dht21")?"dht21":"dht11");
+            offer.fit=same?0:1;
+            offer.match=same?"Same model":"Alternative";
+            offer.check=same?"Temperature and humidity. Check the module pins and supply voltage."
+                :"Temperature and humidity. Check voltage, pinout and sensor type in the station configuration before installation.";
+        } else if(category=="pluie"){
+            if(!t.contains("capteur") || !t.contains("pluie") || t.contains("microbit")) continue;
+            if(t.contains("relais")) continue;
+            if(t.contains("mhrd") || t.contains("yl83")) offer.fit=0;
+            offer.match="Rain detection";
+            offer.check="Check for an analog output, supply voltage and the wet/dry threshold.";
+        } else if(category=="capteur de vitesse"){
+            if(!t.contains("capteurdevitesse") || t.contains("air")) continue;
+            if(t.contains("lm393") || t.contains("optique"))offer.fit=0;
+            offer.match="Speed sensor";
+            offer.check="Confirm pulse output, pulses per revolution and mechanical fit for RPM measurement.";
+        } else if(category=="1602"){
+            if(!t.contains("lcd") || !t.contains("1602") || t.contains("boitier") || t.contains("support")) continue;
+            if(t.contains("adaptateur") || t.contains("convertisseur")) continue;
+            offer.fit=t.contains("i2c")?2:0;
+            offer.match=t.contains("i2c")?"I2C - adaptation needed":"LCD 16 x 2 candidate";
+            offer.check=t.contains("i2c")?"I2C requires different wiring and display code.":"Select the 1602 variant. Check the parallel interface, pinout and voltage.";
+        }
+        if(offer.match.isEmpty()){
+            if(!t.contains(normalizeMarketText(category))) continue;
+            offer.match="Similar function";
+            offer.check="Check range, unit, interface and supply voltage with the supplier.";
+        }
+        result.offers.append(offer);
+    }
+    rankOffers(result.offers);
+    return result;
+}
+
+void showProductResponse(QWidget *parent,const MarketOffer &offer)
+{
+    using namespace ReplacementView;
+    QDialog proof(parent);
+    proof.setWindowTitle("SkySense | WooCommerce Store API");
+    setup(proof,810,570);
+    auto *box=new QVBoxLayout(&proof);box->setContentsMargins(20,18,20,18);box->setSpacing(12);
+    box->addWidget(caption("WooCommerce Store API","name"));
+    auto *context=caption(offer.retailer+"   /   Selected product from the JSON response");
+    context->setWordWrap(true);box->addWidget(context);
+    auto *line=new QHBoxLayout;
+    auto *url=caption(offer.requestUrl.toString(QUrl::FullyEncoded),"accent");
+    url->setWordWrap(true);url->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    line->addWidget(caption("GET","good"));line->addWidget(url,1);box->addLayout(line);
+    auto *json=new QTextBrowser;
+    json->setStyleSheet("QTextBrowser{background:#0d2343;color:#c3efff;border-radius:10px;padding:10px;font:13px 'Consolas';}");
+    json->setPlainText(QString::fromUtf8(QJsonDocument(offer.product).toJson()));box->addWidget(json,1);
+    auto *actions=new QHBoxLayout;
+    auto *copy=action("Copy request URL");auto *done=action("Close",true);
+    actions->addWidget(copy);actions->addStretch();actions->addWidget(done);box->addLayout(actions);
+    QObject::connect(copy,&QPushButton::clicked,&proof,[=]{
+        QApplication::clipboard()->setText(url->text());copy->setText("URL copied");
+    });
+    QObject::connect(done,&QPushButton::clicked,&proof,&QDialog::accept);
+    proof.exec();
+}
+
+void showMarketOffersDialog(QWidget *parent,const EquipmentRecord &equipment,
+                            const MarketSearchResult &result)
+{
+    using namespace ReplacementView;
+    QDialog dialog(parent);dialog.setObjectName("marketDialog");
+    dialog.setWindowTitle("SkySense | Compare suppliers");setup(dialog,1040,730);
+    auto *layout=new QVBoxLayout(&dialog);layout->setContentsMargins(18,16,18,16);layout->setSpacing(11);
+    layout->addWidget(heading("Compare suppliers",equipment.serialNumber+"    /    "+result.query+"    /    Checked "+result.checkedAt));
+    auto *summary=new QHBoxLayout;
+    summary->addWidget(caption("Supplier prices","heading"));
+    summary->addStretch();
+    summary->addWidget(caption("Lowest in-stock price · Delivery excluded"));
+    layout->addLayout(summary);
+    auto *sources=new QHBoxLayout;sources->setSpacing(10);
+    auto *group=new QButtonGroup(&dialog);
+
+    for(int i=0;i<shops.size();++i){
+        const auto &shop=shops[i];
+        int count=0,inStock=0;
+        const MarketOffer *lowest=nullptr;
+        for(const auto &o:result.offers)if(o.retailer==shop.name){
+            ++count;if(!o.available)continue;
+            ++inStock;
+            if(o.millimes && (!lowest || o.millimes<lowest->millimes))lowest=&o;
+        }
+        const bool failed=result.failed.contains(shop.name);
+        const QString price=lowest?lowest->price:inStock?"Ask seller":count?"No stock confirmed":failed?"Unavailable":"No match";
+        const QString availability=count?QString("%1 of %2 in stock").arg(inStock).arg(count):
+            failed?"No response":"No matching product";
+        auto *cardButton=new QPushButton;cardButton->setCheckable(true);
+        cardButton->setAutoDefault(false);cardButton->setMinimumHeight(82);
+        cardButton->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Minimum);
+        cardButton->setStyleSheet("QPushButton{background:white;border:1px solid #d4e0f0;border-radius:12px;padding:0;}QPushButton:hover,QPushButton:focus{border-color:#6094f1;}QPushButton:checked{background:#e9f3ff;border:2px solid #2669dd;}");
+        auto *grid=new QGridLayout(cardButton);grid->setContentsMargins(13,8,13,8);grid->setVerticalSpacing(2);
+        auto *name=caption(shop.name,"heading");
+        auto *cost=caption(price,"accent");auto *stock=caption(availability,"muted");
+        if(lowest)cost->setStyleSheet("font:700 16px 'Segoe UI';color:#1557c4;");
+        grid->addWidget(name,0,0,1,failed && count ? 1 : 2);grid->addWidget(cost,1,0);grid->addWidget(stock,1,1,Qt::AlignRight);
+        if(failed && count)grid->addWidget(caption("Partial results","warning"),0,1,Qt::AlignRight);
+        for(auto *l:cardButton->findChildren<QLabel*>())l->setAttribute(Qt::WA_TransparentForMouseEvents);
+        cardButton->setToolTip(count?"Filter offers from "+shop.name:availability);
+        cardButton->setAccessibleName(shop.name+" "+price+" "+availability);
+        cardButton->setEnabled(count>0);if(count)cardButton->setCursor(Qt::PointingHandCursor);
+        sources->addWidget(cardButton,1);group->addButton(cardButton,i);
+    }
+    layout->addLayout(sources);
+    if(result.offers.isEmpty()){
+        auto *empty=panel();auto *v=new QVBoxLayout(empty);v->addStretch();
+        v->addWidget(caption("No matching offers","name"),0,Qt::AlignCenter);
+        auto *reason=caption("No matching product was found in the catalogues that responded. Check the model or try again later.");
+        reason->setWordWrap(true);reason->setAlignment(Qt::AlignCenter);v->addWidget(reason);v->addStretch();
+        layout->addWidget(empty,1);
+        auto *close=action("Back",true);layout->addWidget(close,0,Qt::AlignRight);
+        QObject::connect(close,&QPushButton::clicked,&dialog,&QDialog::accept);dialog.exec();return;
+    }
+    auto *toolbar=new QHBoxLayout;
+    auto *all=action("All suppliers");all->setCheckable(true);all->setChecked(true);
+    all->setStyleSheet("QPushButton:checked{background:#153d84;color:white;border-color:#153d84;}");
+    group->addButton(all,shops.size());
+    auto *inStock=new QCheckBox("In stock only");inStock->setCursor(Qt::PointingHandCursor);
+    inStock->setStyleSheet("QCheckBox{color:#264168;font:600 12px 'Segoe UI';spacing:6px;}");
+    auto *order=new QComboBox;order->addItems({"Best match","Lowest fixed price"});order->setAccessibleName("Sort offers");
+    auto *count=caption("","accent");
+    toolbar->addWidget(all);toolbar->addSpacing(5);toolbar->addWidget(inStock);toolbar->addStretch();
+    toolbar->addWidget(count);toolbar->addSpacing(5);toolbar->addWidget(order);layout->addLayout(toolbar);
+    auto *panels=new QHBoxLayout;panels->setSpacing(10);
+    auto *list=choices("marketReplacementOffers");list->setAccessibleName("Supplier offers");
+    auto *details=reader();details->setObjectName("supplierDetails");
+    panels->addWidget(list,10);panels->addWidget(details,11);layout->addLayout(panels,1);
+    auto *buttons=new QHBoxLayout;
+    auto *close=action("Back"),*copy=action("Copy link"),*visit=action("View product",true),*api=action("API response");
+    api->setObjectName("supplierApiResponse");api->setIcon(icon("gear"));visit->setIcon(icon("external",Qt::white));
+    buttons->addWidget(close);buttons->addWidget(api);buttons->addStretch();buttons->addWidget(copy);buttons->addWidget(visit);layout->addLayout(buttons);
+
+    auto selected=[&]() -> const MarketOffer * {
+        const auto *item=list->currentItem();
+        return item?&result.offers.at(item->data(Qt::UserRole).toInt()):nullptr;
+    };
+    auto describe=[&]{
+        const auto *o=selected();copy->setText("Copy link");
+        for(auto *b:{copy,visit,api})b->setEnabled(o!=nullptr);
+        if(!o){details->setPlainText("No offer matches this filter. Select All suppliers or clear In stock only.");return;}
+        const bool best=o==&result.offers.first() && o->available;
+        const auto statusColor=o->available?(AppTheme::dark()?"#68deb9":"#057357"):(AppTheme::dark()?"#ffce83":"#994516");
+        QString html="<span style='font-weight:600;color:"+QString(statusColor)+"'>"+o->snippet.toHtmlEscaped()+"</span> &nbsp; / &nbsp; "+o->retailer.toHtmlEscaped()
+            +"<p style='margin:8px 0;font-size:17px;font-weight:700'>"+o->title.toHtmlEscaped()+"</p>"
+            "<span style='font-size:22px;font-weight:700'>"+o->price.toHtmlEscaped()+"</span> &nbsp; "+o->match.toHtmlEscaped();
+        if(best)html+=section("Why this offer?",o->millimes?
+            "In stock with the lowest fixed price among the closest available matches.":"Closest available match. Confirm the final price with the supplier.");
+        html+=section("Before ordering",o->check);
+        html+=section(o->retailer+"   /   Contact",o->contact);
+        if(!o->description.isEmpty())html+=section("Seller description",o->description);
+        details->setHtml(ReplacementView::body(html));details->verticalScrollBar()->setValue(0);
+    };
+    auto fill=[&] {
+        QSignalBlocker block(list);list->clear();
+        const int supplier=group->checkedId();
+        QVector<int> indices;
+        for(int i=0;i<result.offers.size();++i){
+            const auto &o=result.offers[i];
+            if(supplier>=0 && supplier<shops.size() && o.retailer!=shops[supplier].name)continue;
+            if(inStock->isChecked()&&!o.available)continue;
+            indices<<i;
+        }
+        if(order->currentIndex()==1)std::stable_sort(indices.begin(),indices.end(),[&](int a,int b){
+            const auto x=result.offers[a].millimes,y=result.offers[b].millimes;
+            return x>0 && (!y || x<y);
+        });
+        for(int i:indices){
+            const auto &o=result.offers[i];
+            const bool best=i==0 && o.available;
+            auto *row=append(list,o.retailer,o.price,o.title,o.snippet,best?"Recommended":o.match,o.available,best);
+            row->setData(Qt::UserRole,i);
+        }
+        count->setText(QString("%1 offer%2").arg(indices.size()).arg(indices.size()==1?"":"s"));
+        if(list->count())list->setCurrentRow(0);
+        list->scrollToTop();describe();
+    };
+    QObject::connect(group,&QButtonGroup::idClicked,&dialog,fill);
+    QObject::connect(order,&QComboBox::currentIndexChanged,&dialog,fill);
+    QObject::connect(inStock,&QCheckBox::toggled,&dialog,fill);
+    QObject::connect(list,&QListWidget::currentRowChanged,&dialog,describe);
+    QObject::connect(api,&QPushButton::clicked,&dialog,[&]{if(auto *o=selected())showProductResponse(&dialog,*o);});
+    QObject::connect(copy,&QPushButton::clicked,&dialog,[&]{
+        if(auto *o=selected()){QApplication::clipboard()->setText(o->url.toString());copy->setText("Link copied");}
+    });
+    QObject::connect(visit,&QPushButton::clicked,&dialog,[&]{
+        if(auto *o=selected())if(!QDesktopServices::openUrl(o->url))
+            QMessageBox::warning(&dialog,"Product page","Use Copy link to open the page manually.");
+    });
+    QObject::connect(close,&QPushButton::clicked,&dialog,&QDialog::accept);
+    fill();dialog.exec();
+}
+
+void showSensorCatalogue(QWidget *parent,EquipmentRecord device)
+{
+    QString error;
+    const auto result=searchMarketForReplacement(device,parent,&error);
+    if(!error.isEmpty()) QMessageBox::warning(parent,"Suppliers",error);
+    else if(!result.query.isEmpty()) showMarketOffersDialog(parent,device,result);
+}
 
 QVector<ReplacementCandidate> replacementCandidatesFor(const EquipmentRecord &equipment)
 {
     QVector<ReplacementCandidate> available;
-    for(const auto &candidate:compatibleReserveReplacements(equipmentRecords,equipment))
-        available.append({candidate});
+    const auto atStation=compatibleStationReplacements(equipmentRecords,equipment);
+    for(const auto &candidate:atStation) available.append({candidate,false});
+
+    const auto inReserve=compatibleReserveReplacements(equipmentRecords,equipment);
+    for(const auto &candidate:inReserve) available.append({candidate,true});
     return available;
 }
 
-void showReplacementDialog(QWidget *parent, const EquipmentRecord &equipment,
+void showReplacementDialog(QWidget *parent, EquipmentRecord equipment,
                            const std::function<bool(const ReplacementCandidate &)> &applyReplacement)
 {
-    QDialog dialog(parent); dialog.setObjectName("replacementEquipmentDialog");
-    dialog.setWindowTitle("Find replacement — " + equipment.id); dialog.setMinimumSize(760, 520); dialog.resize(860, 600);
-    dialog.setAttribute(Qt::WA_StyledBackground, true);
-    dialog.setStyleSheet(
-        "QDialog#replacementEquipmentDialog{background:#f7fbff;color:#091b40;}"
-        "QFrame#replacementSourceCard,QFrame#replacementCandidateCard{background:white;border:1px solid #d7e5f7;border-radius:12px;}"
-        "QListWidget#replacementList{background:white;border:1px solid #d7e5f7;border-radius:10px;padding:5px;color:#17366f;}"
-        "QListWidget#replacementList::item{min-height:56px;padding:9px;border-bottom:1px solid #edf3fb;}"
-        "QListWidget#replacementList::item:selected{background:#e9f4ff;color:#091b40;}"
-        "QPushButton#confirmReplacementButton{background:#0785ff;color:white;border:none;border-radius:8px;padding:8px 16px;font-weight:600;}"
-        "QPushButton#confirmReplacementButton:hover{background:#006fe0;}"
-    );
-    auto *layout=new QVBoxLayout(&dialog); layout->setContentsMargins(24,22,24,22); layout->setSpacing(14);
-    layout->addWidget(text("Find a compatible replacement", "dialogTitle"));
-    layout->addWidget(text("Compare available reserve equipment before choosing a replacement for the selected item.", "smallMuted"));
-
-    auto *source=card("detail"); source->setObjectName("replacementSourceCard"); auto *sourceGrid=new QGridLayout(source); sourceGrid->setContentsMargins(16,12,16,12); sourceGrid->setHorizontalSpacing(18); sourceGrid->setVerticalSpacing(4);
-    sourceGrid->addWidget(new Glyph(typeIcons.value(types.indexOf(equipment.type),"equipment"),blue,42,true),0,0,2,1);
-    sourceGrid->addWidget(text("Equipment to replace", "detailTitle"),0,1);
-    sourceGrid->addWidget(text(QString("%1 · %2 · %3").arg(equipment.id,equipment.type,equipment.model),"smallMuted"),1,1);
-    sourceGrid->addWidget(text("Followed by", "smallMuted"),0,2); sourceGrid->addWidget(text(equipment.station.simplified(),"body"),1,2);
-    sourceGrid->addWidget(text("Status", "smallMuted"),0,3); auto *sourceStatus=text(equipment.status,"body"); sourceStatus->setStyleSheet(QString("color:%1;font-weight:600;").arg(equipment.status=="Offline"?"#e5484d":"#c47700")); sourceGrid->addWidget(sourceStatus,1,3);
-    layout->addWidget(source);
-
-    const QVector<ReplacementCandidate> candidates=replacementCandidatesFor(equipment);
-    if(candidates.isEmpty()) {
-        auto *empty=card("detail"); auto *emptyLayout=new QVBoxLayout(empty); emptyLayout->setContentsMargins(20,18,20,18);
-        emptyLayout->addWidget(text("No compatible replacement available in reserve", "detailTitle"));
-        const QString reason="No Online reserve equipment matches the same type, model, and unit. Update the inventory when a compatible item becomes available.";
-        emptyLayout->addWidget(text(reason+" The responsible person can update the equipment specifications or prepare a procurement request.", "smallMuted"));
-        layout->addWidget(empty,1);
-        auto *close=button("Close",""); layout->addWidget(close,0,Qt::AlignRight); QObject::connect(close,&QPushButton::clicked,&dialog,&QDialog::reject);
-        dialog.exec(); return;
-    }
-
-    layout->addWidget(text(QString("%1 compatible replacement%2 available in reserve").arg(candidates.size()).arg(candidates.size()==1?"":"s"),"detailTitle"));
-    auto *split=new QHBoxLayout; split->setSpacing(14);
-    auto *list=new QListWidget; list->setObjectName("replacementList"); list->setMinimumWidth(330);
-    for(const auto &candidate:candidates) {
-        const auto &r=candidate.record;
-        auto *item=new QListWidgetItem(r.id+"  ·  "+r.model+"\n"+r.station.simplified()+"  ·  Available in reserve");
-        item->setData(Qt::UserRole,r.id); list->addItem(item);
-    }
-    split->addWidget(list,1);
-    auto *candidateCard=card("detail"); candidateCard->setObjectName("replacementCandidateCard"); auto *candidateLayout=new QVBoxLayout(candidateCard); candidateLayout->setContentsMargins(18,16,18,16); candidateLayout->setSpacing(8);
-    candidateLayout->addWidget(text("Compatibility comparison", "detailTitle"));
-    auto *candidateId=text("", "sectionTitle"); candidateLayout->addWidget(candidateId);
-    auto *candidateModel=text("", "smallMuted"); candidateLayout->addWidget(candidateModel);
-    auto *reserve=text("", "body"); candidateLayout->addWidget(reserve);
-    auto *unit=text("", "body"); candidateLayout->addWidget(unit);
-    auto *reason=text("", "smallMuted"); reason->setWordWrap(true); candidateLayout->addWidget(reason); candidateLayout->addStretch();
-    split->addWidget(candidateCard,1); layout->addLayout(split,1);
-
-    auto updateCandidate=[&](int row) {
-        if(row<0 || row>=candidates.size()) return;
-        const auto &candidate=candidates[row].record;
-        candidateId->setText(candidate.id+" — compatible"); candidateModel->setText(candidate.model);
-        reserve->setText("Reserve / unassigned · Online");
-        unit->setText("Type: "+candidate.type+" · Unit: "+candidate.unit);
-        reason->setText("Why it matches: same type, model and unit; the reserve item is Online.");
+    using namespace ReplacementView;
+    QDialog dialog(parent);dialog.setObjectName("replacementEquipmentDialog");
+    dialog.setWindowTitle("Find replacement — "+equipment.serialNumber);
+    const auto candidates=replacementCandidatesFor(equipment);
+    const int reserveCount=int(std::count_if(candidates.cbegin(),candidates.cend(),[](const auto &c){return c.fromReserve;}));
+    const int localCount=int(candidates.size())-reserveCount;
+    setup(dialog,922,candidates.isEmpty()?555:650);
+    auto *layout=new QVBoxLayout(&dialog);layout->setContentsMargins(18,16,18,16);layout->setSpacing(12);
+    const auto station=equipment.stationName.isEmpty()?QString("Unassigned"):equipment.stationName;
+    layout->addWidget(heading("Find replacement",equipment.serialNumber+"    /    "+station));
+    auto *source=panel();source->setObjectName("replacementSourceCard");
+    auto *sourceLine=new QHBoxLayout(source);sourceLine->setContentsMargins(16,11,16,11);sourceLine->setSpacing(12);
+    sourceLine->addWidget(new Glyph(typeIcons.value(types.indexOf(equipment.type),"equipment"),blue,40,true));
+    auto *spec=new QVBoxLayout;spec->setSpacing(3);
+    spec->addWidget(caption("Device to replace","muted"));
+    const QString description=equipment.type+"   /   "+equipment.model+(equipment.unit.trimmed().isEmpty()?"":"   /   "+equipment.unit);
+    auto *model=caption(description,"heading");model->setWordWrap(true);model->setToolTip(description);
+    spec->addWidget(model);sourceLine->addLayout(spec,1);
+    auto *status=caption(equipment.status,"warning");
+    if(equipment.status=="Offline")status->setStyleSheet("color:#b02744;background:#ffe6ec;border-radius:8px;padding:6px 12px;font:600 12px 'Segoe UI';");
+    sourceLine->addWidget(status);layout->addWidget(source);
+    auto *stockRow=new QHBoxLayout;stockRow->setSpacing(12);
+    auto stockCard=[&](QString symbol,QString title,QString hint,int n){
+        auto *box=panel();auto *row=new QHBoxLayout(box);row->setContentsMargins(16,14,16,14);row->setSpacing(12);
+        row->addWidget(new Glyph(symbol,n?QColor("#008e70"):QColor("#517099"),38,true));
+        auto *info=new QVBoxLayout;info->setSpacing(3);
+        info->addWidget(caption(title,"heading"));
+        auto *detail=caption(hint);detail->setWordWrap(true);info->addWidget(detail);row->addLayout(info,1);
+        row->addWidget(caption(QString::number(n),"count"));stockRow->addWidget(box,1);
     };
-    QObject::connect(list,&QListWidget::currentRowChanged,&dialog,updateCandidate); list->setCurrentRow(0);
-    auto *actions=new QHBoxLayout; actions->addStretch(); auto *cancel=button("Cancel",""); auto *confirm=button("Choose replacement","replace",true); confirm->setObjectName("confirmReplacementButton"); actions->addWidget(cancel); actions->addWidget(confirm); layout->addLayout(actions);
-    QObject::connect(cancel,&QPushButton::clicked,&dialog,&QDialog::reject);
+    stockCard("pin","At this station","Matching devices in use",localCount);
+    stockCard("equipment","Central reserve","Ready to assign",reserveCount);
+    layout->addLayout(stockRow);
+    auto *market=action("Compare suppliers",candidates.isEmpty());
+    market->setIcon(icon("search",candidates.isEmpty()?QColor(Qt::white):blue));
+    market->setObjectName("searchMarketReplacementButton");
+    market->setToolTip("Search three Tunisian suppliers by model and equipment type");
+    QObject::connect(market,&QPushButton::clicked,&dialog,[&dialog,equipment]{showSensorCatalogue(&dialog,equipment);});
+    auto *actions=new QHBoxLayout;
+    auto *cancel=action("Close");QObject::connect(cancel,&QPushButton::clicked,&dialog,&QDialog::reject);
+    actions->addWidget(cancel);actions->addStretch();actions->addWidget(market);
+    if(candidates.isEmpty()){
+        auto *empty=panel();auto *content=new QVBoxLayout(empty);content->setContentsMargins(18,10,18,10);
+        content->setSpacing(7);content->addStretch();
+        content->addWidget(new Glyph("search",QColor("#1b60d5"),46,true),0,Qt::AlignCenter);
+        auto *headline=caption("Out of stock","name");headline->setObjectName("stockShortage");
+        content->addWidget(headline,0,Qt::AlignCenter);
+        auto *explanation=caption("No online match at this station or in reserve.");
+        explanation->setWordWrap(true);explanation->setAlignment(Qt::AlignCenter);
+        content->addWidget(explanation);
+        auto *next=caption("Suppliers · SELI, HobbyStart, Didactico","accent");
+        next->setAlignment(Qt::AlignCenter);content->addWidget(next);content->addStretch();
+        layout->addWidget(empty,1);layout->addLayout(actions);dialog.exec();return;
+    }
+    auto *sectionLine=new QHBoxLayout;
+    sectionLine->addWidget(caption("Internal matches","heading"));sectionLine->addStretch();
+    sectionLine->addWidget(caption("Online devices with the same type, model and unit"));
+    layout->addLayout(sectionLine);
+    auto *split=new QHBoxLayout;split->setSpacing(10);
+    auto *list=choices("replacementList");list->setAccessibleName("Matching devices");
+    for(const auto &candidate:candidates){
+        const auto &r=candidate.record;
+        auto *row=append(list,r.serialNumber,candidate.fromReserve?"Reserve":"On site",r.model,"Online",
+            candidate.fromReserve?"Ready to assign":"Already assigned",true);
+        row->setData(Qt::UserRole,r.id);
+    }
+    split->addWidget(list,10);
+    auto *details=reader();details->setObjectName("replacementCandidateCard");split->addWidget(details,11);
+    layout->addLayout(split,1);
+    auto *confirm=action("Use selected unit",true);
+    confirm->setIcon(icon("replace",Qt::white));confirm->setObjectName("confirmReplacementButton");
+    actions->addWidget(confirm);layout->addLayout(actions);
+    auto updateCandidate=[&](int row) {
+        confirm->setEnabled(row>=0 && row<candidates.size());
+        if(!confirm->isEnabled()){details->clear();return;}
+        const auto &choice=candidates[row];const auto &r=choice.record;
+        const QString actionText=choice.fromReserve?"Assign from reserve":"Use on-site device";
+        confirm->setText(actionText);
+        QString html="<span style='font-size:18px;font-weight:700'>"+r.serialNumber.toHtmlEscaped()+"</span>";
+        html+=section("Matching specifications",r.type+"   /   "+r.model+(r.unit.trimmed().isEmpty()?"":"   /   "+r.unit));
+        html+=section("After confirmation",choice.fromReserve?
+            r.serialNumber+" will leave central reserve and be assigned to "+station+".":
+            r.serialNumber+" is already assigned to "+station+". Check that it can cover both needs. No spare will be issued.");
+        html+=section("Original device",equipment.serialNumber+" will be marked as unavailable and moved to Maintenance.");
+        details->setHtml(ReplacementView::body(html));details->verticalScrollBar()->setValue(0);
+    };
+    QObject::connect(list,&QListWidget::currentRowChanged,&dialog,updateCandidate);
+    list->setCurrentRow(reserveCount?localCount:0);
+
     QObject::connect(confirm,&QPushButton::clicked,&dialog,[&]{
         const int row=list->currentRow(); if(row<0) return;
-        const auto &candidate=candidates[row].record;
-        ReplacementCandidate selectedCandidate{candidate};
+        const ReplacementCandidate selectedCandidate=candidates[row];
+        const QString message=selectedCandidate.fromReserve?
+            QString("Assign %1 to %2 from reserve?").arg(selectedCandidate.record.serialNumber,station):
+            QString("Use %1, already assigned at %2?").arg(selectedCandidate.record.serialNumber,station);
+        QMessageBox review(QMessageBox::Question,"Confirm replacement",message,QMessageBox::Yes|QMessageBox::Cancel,&dialog);
+        review.setInformativeText(equipment.serialNumber+" will move to Maintenance and become unavailable.");
+        review.setDefaultButton(QMessageBox::Cancel);
+        if(review.exec()!=QMessageBox::Yes)return;
         if(!applyReplacement(selectedCandidate)) return;
-        QMessageBox confirmation(&dialog); confirmation.setWindowTitle("Replacement deployed");
-        confirmation.setText(candidate.id+" has been deployed as a replacement.");
-        confirmation.setInformativeText(equipment.id+" is retained and marked Maintenance. The existing reserve record "+candidate.id+" was assigned to "+equipment.station.simplified()+".");
+        QMessageBox confirmation(&dialog); confirmation.setWindowTitle("Replacement saved");
+        confirmation.setText(selectedCandidate.fromReserve
+            ? selectedCandidate.record.serialNumber+" was assigned from reserve."
+            : selectedCandidate.record.serialNumber+" is already online at the station and was selected as replacement.");
+        confirmation.setInformativeText(equipment.serialNumber+" remains in the inventory and is marked for maintenance.");
         confirmation.exec(); dialog.accept();
     });
     dialog.exec();
@@ -1403,9 +1970,11 @@ class EquipmentPage final : public QWidget {
     EquipmentTable *table=nullptr;
     QLineEdit *query=nullptr;
     QComboBox *typeFilter=nullptr,*stationFilter=nullptr,*statusFilter=nullptr;
-    QPushButton *editButton=nullptr,*deleteButton=nullptr,*replacementButton=nullptr;
+    QPushButton *replacementButton=nullptr;
     QLabel *resultLabel=nullptr,*feedback=nullptr;
     EquipmentDetailsPanel *detailsPanel=nullptr;
+    QString automaticSearch;
+    int listPosition=0;
     QDateEdit *reportDate=nullptr;
     QList<QWidget *> metrics;
     QVBoxLayout *body=nullptr;
@@ -1416,7 +1985,7 @@ public:
         const bool loaded=inventory.load({},&loadError);
         auto *outer=new QVBoxLayout(this); outer->setContentsMargins(0,0,0,0); outer->setSpacing(0);
         auto *top=card("topbar"); auto *bar=new QHBoxLayout(top); bar->setContentsMargins(28,12,24,12); bar->setSpacing(16);
-        auto *globalSearch=search("Find equipment, models or serial numbers...");
+        auto *globalSearch=search("Search equipment…");
         globalSearch->setObjectName("globalEquipmentSearch"); globalSearch->setClearButtonEnabled(true);
         bar->addWidget(globalSearch,1); bar->addSpacing(18);
         bar->addWidget(new Glyph("calendar",navy,24));
@@ -1428,10 +1997,7 @@ public:
         auto *dateArrow=new QToolButton; dateArrow->setObjectName("reportDateArrow"); dateArrow->setIcon(icon("down",muted)); dateArrow->setFixedSize(32,38); dateArrow->setCursor(Qt::PointingHandCursor); dateArrow->setToolTip("Choose day, month and year"); dateArrow->setAccessibleName("Open report calendar");
         bar->addWidget(dateArrow);
         QObject::connect(dateArrow,&QToolButton::clicked,dateEditor,&ReportDateEdit::openCalendar);
-        auto *divider=new QFrame; divider->setProperty("role","divider"); divider->setFixedSize(1,35); bar->addWidget(divider);
-        bar->addWidget(new Glyph("user",muted,42,true));
-        auto *user=new QVBoxLayout; user->setSpacing(1); user->addWidget(text("Alex Martin","detailTitle")); user->addWidget(text("Operations Manager","smallMuted")); bar->addLayout(user);
-        bar->addWidget(new Glyph("down",navy,18));
+
         top->hide();
         outer->addWidget(top);
         auto *scroll=new QScrollArea; scroll->setObjectName("equipmentScroll"); scroll->setWidgetResizable(true);
@@ -1440,64 +2006,104 @@ public:
         body=new QVBoxLayout(content); body->setContentsMargins(24,14,24,22); body->setSpacing(12);
         auto *pageHeader=new QGridLayout; pageHeader->setContentsMargins(0,0,0,0); pageHeader->setHorizontalSpacing(14); pageHeader->setVerticalSpacing(2);
         pageHeader->addWidget(text("Equipment","pageTitle"),0,0);
-        auto *subtitle=text("Track devices, status and the staff who follow them.","subtitle");
-        subtitle->setWordWrap(true); pageHeader->addWidget(subtitle,1,0);
+
         auto *actions=new QHBoxLayout; actions->setSpacing(8);
         auto *exportButton=button("Export PDF","export"); exportButton->setObjectName("exportEquipmentButton");
-        exportButton->setToolTip("Choose either the complete inventory or selected equipment when exporting a PDF.");
+        exportButton->setToolTip("Export the inventory, selected devices or stock shortages.");
         auto *statisticsButton=button("Statistics","chart"); statisticsButton->setObjectName("equipmentStatisticsButton");
         statisticsButton->setToolTip("View equipment distribution by status, type and responsible staff.");
         replacementButton=button("Find Replacement","replace"); replacementButton->setObjectName("findEquipmentReplacementButton");
-        replacementButton->setToolTip("Compare compatible equipment available in reserve for the selected item.");
+        replacementButton->setToolTip("Select assigned equipment that is Offline or in Maintenance.");
         replacementButton->setEnabled(false);
-        editButton=button("Edit","edit"); editButton->setObjectName("editSelectedEquipmentButton");
-        deleteButton=button("Delete","delete"); deleteButton->setObjectName("deleteSelectedEquipmentButton");
         auto *addButton=button("Add Equipment","plus",true); addButton->setObjectName("addEquipmentButton");
         // SUIVRE (1,1) : tout equipement a un responsable, il n'existe donc pas de reserve "non suivie".
-        replacementButton->setVisible(false);
-        actions->addWidget(exportButton); actions->addWidget(statisticsButton); actions->addWidget(editButton); actions->addWidget(deleteButton); actions->addWidget(addButton);
+        actions->addWidget(exportButton); actions->addWidget(statisticsButton); actions->addWidget(replacementButton); actions->addWidget(addButton);
         pageHeader->addLayout(actions,0,1,2,1,Qt::AlignRight|Qt::AlignVCenter); pageHeader->setColumnStretch(0,1);
         body->addLayout(pageHeader);
         auto *cards=new QHBoxLayout; cards->setSpacing(10);
-        metrics={metricCard("Registered Equipment","0","in inventory","All registered","equipment",blue,"blue"),
-                 metricCard("Online Equipment","0","/ 0 total","Operational","wifi",QColor("#00b863"),"green"),
-                 metricCard("Offline Equipment","0","/ 0 total","Needs attention","offline",QColor("#ff3859"),"red"),
-                 metricCard("In Maintenance","0","/ 0 total","Service in progress","gear",QColor("#7948ff"),"purple")};
+        metrics={metricCard("Total devices","0","in inventory","All registered","equipment",blue,"blue"),
+                 metricCard("Online","0","/ 0 total","Operational","wifi",QColor("#00b863"),"green"),
+                 metricCard("Offline","0","/ 0 total","Needs attention","offline",QColor("#ff3859"),"red"),
+                 metricCard("Maintenance","0","/ 0 total","Under repair","gear",QColor("#7948ff"),"purple")};
         for(auto *m:metrics) cards->addWidget(m,1);
         body->addLayout(cards);
-        query=search("Search ID, type, model, staff or serial number...");
+        query=search("Search serial number, type, model or location...");
+        query->setToolTip("Searches by serial number, type, model, station and physical location. The separate filters refine by type, station and status.");
         query->setObjectName("equipmentSearch"); query->setClearButtonEnabled(true); body->addWidget(query);
         // La recherche de l'en-tete (globalEquipmentSearch) remplit ce champ : un seul champ visible.
         query->hide();
         auto *filters=new QHBoxLayout; filters->setSpacing(10);
-        typeFilter=selector("All Types"); typeFilter->setObjectName("typeFilter"); typeFilter->addItems(types);
-        stationFilter=selector("All staff"); stationFilter->setObjectName("stationFilter");
+        typeFilter=selector("All types"); typeFilter->setObjectName("typeFilter"); typeFilter->addItems(types);
+        stationFilter=selector("All stations"); stationFilter->setObjectName("stationFilter");
         QStringList uniqueStations;
         for(const auto &record:equipmentRecords) {
-            const QString station=record.station.simplified();
+            const QString station=record.stationName.simplified();
             if(!station.isEmpty()&&!uniqueStations.contains(station)) uniqueStations.append(station);
         }
-        if(std::any_of(equipmentRecords.cbegin(),equipmentRecords.cend(),[](const EquipmentRecord &r){return r.station.trimmed().isEmpty();}))
-            stationFilter->addItem("Not followed",QStringLiteral("__RESERVE__"));
+        if(std::any_of(equipmentRecords.cbegin(),equipmentRecords.cend(),[](const EquipmentRecord &r){return r.availability==QStringLiteral("En réserve");}))
+            stationFilter->addItem("In reserve",QStringLiteral("__RESERVE__"));
         for(const auto &station:uniqueStations) stationFilter->addItem(station,station);
-        statusFilter=selector("All Statuses"); statusFilter->setObjectName("statusFilter"); statusFilter->addItems({"Online","Offline","Maintenance"});
+        statusFilter=selector("All statuses"); statusFilter->setObjectName("statusFilter"); statusFilter->addItems({"Online","Offline","Maintenance"});
         auto *clear=button("Clear filters",""); clear->setObjectName("clearEquipmentFilters"); clear->setProperty("link",true);
         filters->addWidget(typeFilter,1); filters->addWidget(stationFilter,1); filters->addWidget(statusFilter,1); filters->addWidget(clear);
+        auto *failures=button("Failure history","calendar");
+        failures->setObjectName("equipmentFailureHistory");
+        failures->setVisible(Connection::createInstance().isConnected() && !qApp->property("oraclePreview").toBool());
+        filters->addWidget(failures);
+        QObject::connect(failures,&QPushButton::clicked,this,[this]{Monitoring::history(this);});
         body->addLayout(filters);
-        resultLabel=text("","smallMuted"); resultLabel->setObjectName("equipmentResultCount"); body->addWidget(resultLabel);
-        table=new EquipmentTable; body->addWidget(table);
+        auto *health=Connection::createInstance().isConnected()?new SensorHealth:nullptr;
+        if(health) body->addWidget(health);
+        resultLabel=text("","smallMuted"); resultLabel->setObjectName("equipmentResultCount");
+        body->addWidget(resultLabel);
+        table=new EquipmentTable(health); body->addWidget(table);
         const bool oracleEquipment = Connection::createInstance().isConnected();
         feedback=text(loaded
             ? (oracleEquipment ? QString()
                                : "Demo data: changes remain available until the application closes.")
             : "Equipment data could not be loaded: "+loadError,"smallMuted"); feedback->setObjectName("equipmentFeedback");
         feedback->setWordWrap(true); body->addWidget(feedback);
-        detailsPanel=new EquipmentDetailsPanel; body->addWidget(detailsPanel); body->addStretch(); scroll->setWidget(content);
+        detailsPanel=new EquipmentDetailsPanel; detailsPanel->hide(); body->addWidget(detailsPanel); body->addStretch(); scroll->setWidget(content);
         table->changed=[this](const QString &message){feedback->setText(message); refreshStationFilter(); refreshMetrics(); applyFilters();};
-        table->selectionChanged=[this]{updateSelection();};
+        table->selectionChanged=[this,scroll]{
+            if(detailsPanel->isHidden() && !table->selectedId().isEmpty())
+                listPosition=scroll->verticalScrollBar()->value();
+            updateSelection();
+        };
+
         auto *debounce=new QTimer(this); debounce->setSingleShot(true); debounce->setInterval(150);
         QObject::connect(debounce,&QTimer::timeout,this,[this]{applyFilters();});
-        QObject::connect(query,&QLineEdit::textChanged,this,[globalSearch,debounce](const QString &value){
+        connect(detailsPanel->back,&QPushButton::clicked,this,[this,scroll,debounce]{
+            const bool fromLink=!automaticSearch.isEmpty() && query->text()==automaticSearch;
+            automaticSearch.clear();
+            table->clearSelection();
+            table->setCurrentCell(-1,-1);
+            if(fromLink){query->clear();debounce->stop();applyFilters();}
+            detailsPanel->hide();
+            scroll->verticalScrollBar()->setValue(fromLink?0:listPosition);
+        });
+        QObject::connect(Monitoring::updates(),&Monitoring::Updates::inventoryRequested,this,
+                         [this,debounce,scroll](const QString &status,const QString &id){
+            if(!isVisible() || !AppSession::canOpen("Equipment"))return;
+            if(!refreshLiveInventory(true))return;
+            const QSignalBlocker typesBlocked(typeFilter),stationsBlocked(stationFilter),statusBlocked(statusFilter);
+            typeFilter->setCurrentIndex(0);stationFilter->setCurrentIndex(0);
+            statusFilter->setCurrentIndex(qMax(0,statusFilter->findText(status)));
+            QString serial;
+            if(!id.isEmpty())for(const auto &r:equipmentRecords)if(r.id==id){serial=r.serialNumber;break;}
+            query->setText(serial);automaticSearch=serial;debounce->stop();applyFilters();
+            if(!id.isEmpty()){
+                for(int row=0;row<table->rowCount();++row)if(table->item(row,1)->data(Qt::UserRole).toString()==id){
+                    table->selectRow(row);
+                    QTimer::singleShot(0,this,[this,scroll]{scroll->verticalScrollBar()->setValue(detailsPanel->y()-8);});
+                    return;
+                }
+                feedback->setText("This device is no longer in the inventory.");
+            }
+            scroll->verticalScrollBar()->setValue(0);
+        });
+        QObject::connect(query,&QLineEdit::textChanged,this,[this,globalSearch,debounce](const QString &value){
+            automaticSearch.clear();
             QSignalBlocker block(globalSearch); globalSearch->setText(value); debounce->start();
         });
         QObject::connect(globalSearch,&QLineEdit::textChanged,query,&QLineEdit::setText);
@@ -1511,37 +2117,85 @@ public:
             EquipmentRecord record;
             showAddEquipmentDialog(this,&record,false,[this](const EquipmentRecord &added){
                 auto candidate=equipmentRecords; candidate.append(added);
-                return table->commit(candidate,added.id+" added and saved.",added.id);
+                return table->commit(candidate,added.serialNumber+" added and saved.",added.id);
             });
         });
-        QObject::connect(editButton,&QPushButton::clicked,this,[this]{table->editEquipment(table->selectedId());});
-        QObject::connect(deleteButton,&QPushButton::clicked,this,[this]{table->deleteEquipment(table->selectedId());});
         QObject::connect(replacementButton,&QPushButton::clicked,this,[this]{
             const QString id=table->selectedId();
+            if(id.isEmpty()) {
+                QMessageBox::information(this,"Find replacement","Select an equipment item in the table first.");
+                return;
+            }
+            if (!refreshLiveInventory()) return;
             for(const auto &record:equipmentRecords) if(record.id==id) {
+                if(record.availability!=QStringLiteral("Affecté") ||
+                   (record.status!=QStringLiteral("Offline") && record.status!=QStringLiteral("Maintenance"))) {
+                    QMessageBox::information(this,"Find replacement","Select assigned equipment that is Offline or in Maintenance.");
+                    return;
+                }
                 showReplacementDialog(this,record,[this,record](const ReplacementCandidate &candidate){
+                    if(!refreshLiveInventory())return false;
+                    const auto valid=replacementCandidatesFor(record);
+                    const bool sourceValid=std::any_of(equipmentRecords.cbegin(),equipmentRecords.cend(),[&](const auto &r){
+                        return r.id==record.id && r.serialNumber==record.serialNumber && r.status==record.status && r.availability==record.availability &&
+                               r.model==record.model && r.type==record.type && r.unit==record.unit &&
+                               r.stationId==record.stationId && r.personnelId==record.personnelId;
+                    });
+                    if(!sourceValid || std::none_of(valid.cbegin(),valid.cend(),[&](const auto &c){
+                        return c.record.id==candidate.record.id && c.fromReserve==candidate.fromReserve &&
+                               c.record.serialNumber==candidate.record.serialNumber;
+                    })){
+                        QMessageBox::warning(this,"Inventory changed","Reopen Find Replacement to check current stock.");
+                        return false;
+                    }
                     auto changedRecords=equipmentRecords;
                     int oldIndex=-1;
                     for(int i=0;i<changedRecords.size();++i) if(changedRecords[i].id==record.id) { oldIndex=i; break; }
                     if(oldIndex<0) return false;
                     const QString timestamp=QDateTime::currentDateTime().toString(Qt::ISODate);
                     changedRecords[oldIndex].status="Maintenance";
+                    changedRecords[oldIndex].availability="Indisponible";
                     changedRecords[oldIndex].updated=timestamp;
-                    int reserveIndex=-1;
-                    for(int i=0;i<changedRecords.size();++i) if(changedRecords[i].id==candidate.record.id) {reserveIndex=i;break;}
-                    if(reserveIndex<0)return false;
-                    changedRecords[reserveIndex].station=record.station;
-                    changedRecords[reserveIndex].status="Online";
-                    changedRecords[reserveIndex].updated=timestamp;
-                    return table->commit(changedRecords,QString("%1 from reserve assigned to %2; %3 moved to Maintenance.").arg(candidate.record.id,record.station.simplified(),record.id),candidate.record.id);
+                    int replacementIndex=-1;
+                    for(int i=0;i<changedRecords.size();++i) if(changedRecords[i].id==candidate.record.id) {replacementIndex=i;break;}
+                    if(replacementIndex<0)return false;
+                    if(candidate.fromReserve) {
+                        changedRecords[replacementIndex].station=record.station;
+                        changedRecords[replacementIndex].personnelId=record.personnelId;
+                        changedRecords[replacementIndex].stationId=record.stationId;
+                        changedRecords[replacementIndex].stationName=record.stationName;
+                        changedRecords[replacementIndex].status="Online";
+                        changedRecords[replacementIndex].availability="Affecté";
+                        changedRecords[replacementIndex].updated=timestamp;
+                    } else if(changedRecords[replacementIndex].stationId.compare(record.stationId,Qt::CaseInsensitive)!=0 ||
+                              changedRecords[replacementIndex].status!=QStringLiteral("Online")) {
+                        QMessageBox::warning(this,"Inventory changed","The on-site replacement is no longer Online at this station. Refresh and search again.");
+                        return false;
+                    }
+                    const QString message=candidate.fromReserve
+                        ? QString("%1 assigned from reserve to %2; %3 moved to Maintenance.").arg(candidate.record.serialNumber,record.stationName,record.serialNumber)
+                        : QString("%1 selected at %2; %3 moved to Maintenance.").arg(candidate.record.serialNumber,record.stationName,record.serialNumber);
+                    return table->commit(changedRecords,message,candidate.record.id);
                 });
                 return;
             }
         });
-        QObject::connect(statisticsButton,&QPushButton::clicked,this,[this]{showEquipmentStatistics(this,equipmentRecords);});
+        QObject::connect(statisticsButton,&QPushButton::clicked,this,[this]{
+            if (refreshLiveInventory()) showEquipmentStatistics(this,equipmentRecords);
+        });
         QObject::connect(exportButton,&QPushButton::clicked,this,[this]{
+            if (!refreshLiveInventory()) return;
             const PdfExportScope selectedScope=choosePdfExportScope(this);
             if(selectedScope==PdfExportScope::Cancelled) return;
+            if(selectedScope==PdfExportScope::OutOfStock) {
+                const QString path=QFileDialog::getSaveFileName(this,"Export reserve stock shortage", "SkySense_Reserve_Stock_Shortage.pdf", "PDF document (*.pdf)");
+                if(path.isEmpty()) return;
+                QString filePath=path; if(!filePath.endsWith(".pdf",Qt::CaseInsensitive)) filePath+=".pdf";
+                if(QFileInfo::exists(filePath) && QMessageBox::question(this,"Replace existing PDF", "A PDF already exists. Replace it?",QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes) return;
+                QString error;
+                if(!exportStockPdf(filePath,equipmentRecords,types,reportDate->date(),&error)) { QMessageBox::critical(this,"Export failed",error); return; }
+                QMessageBox::information(this,"Stock report exported", "PDF saved: "+filePath); return;
+            }
             const bool exportSelection=selectedScope==PdfExportScope::Selected;
             const QVector<EquipmentRecord> records=exportSelection?chooseEquipmentForPdf(this,equipmentRecords):equipmentRecords;
             if(exportSelection && records.isEmpty()) return;
@@ -1565,14 +2219,74 @@ public:
             addButton->setEnabled(false); exportButton->setEnabled(false);
             feedback->setText("Inventory unavailable — "+loadError);
 #ifndef SKYSENSE_UI_TESTS
-            QTimer::singleShot(0,this,[this,loadError]{QMessageBox::critical(this,"Inventory could not be loaded",loadError);});
+            // Do not show a modal error while the shared window is being
+            // constructed.  An older Oracle schema may not have the optional
+            // EQUIPEMENT.ID_STATION link; keep the inventory disabled and
+            // expose the reason in the page feedback instead.
+            qWarning().noquote() << "Inventory could not be loaded:" << loadError;
 #endif
         }
         refreshMetrics(); applyFilters(); adapt();
+        auto *liveRefresh = new QTimer(this);
+        liveRefresh->setInterval(3000);
+        auto refreshVisible=[this] {
+            if (isVisible() && !qApp->activeModalWidget() &&
+                !qApp->property("oraclePreview").toBool()) refreshLiveInventory(true);
+        };
+        QObject::connect(liveRefresh, &QTimer::timeout, this, refreshVisible);
+        QObject::connect(Monitoring::updates(), &Monitoring::Updates::synchronized, this, [liveRefresh,refreshVisible] {
+            liveRefresh->start();
+            refreshVisible();
+        });
+        liveRefresh->start();
+    }
+    void revealAlert(const QString &tag) {
+        if(tag.isEmpty()){Monitoring::history(this);return;}
+        refreshLiveInventory(true);
+        typeFilter->setCurrentIndex(0);stationFilter->setCurrentIndex(0);statusFilter->setCurrentIndex(0);
+        query->setText(tag);automaticSearch=tag;applyFilters();
+        for(int row=0;row<table->rowCount();++row){
+            if(table->item(row,1)->text()!=tag)continue;
+            table->selectRow(row);
+            QTimer::singleShot(0,this,[this]{
+                auto *area=findChild<QScrollArea*>("equipmentScroll");
+                if(area) area->verticalScrollBar()->setValue(detailsPanel->y()-8);
+            });
+            return;
+        }
+        Monitoring::history(this,tag);
     }
 protected:
     void resizeEvent(QResizeEvent *e) override { QWidget::resizeEvent(e); adapt(); }
 private:
+    bool refreshLiveInventory(bool quiet = false) {
+        if (qApp->property("oraclePreview").toBool()) return true;
+        const QVector<EquipmentRecord> previous = equipmentRecords;
+        QString error;
+        if (!inventory.load({}, &error)) {
+            refreshStationFilter(); refreshMetrics(); applyFilters();
+            feedback->setText("Inventory unavailable — " + error);
+            if (!quiet) QMessageBox::critical(this, "Equipment data unavailable", error);
+            return false;
+        }
+        bool changed = previous.size() != equipmentRecords.size();
+        for (int i = 0; !changed && i < previous.size(); ++i) {
+            const auto &a = previous.at(i); const auto &b = equipmentRecords.at(i);
+            changed = a.id != b.id || a.type != b.type || a.station != b.station ||
+                a.unit != b.unit || a.updated != b.updated || a.status != b.status ||
+                a.model != b.model || a.serialNumber != b.serialNumber ||
+                a.photoBase64 != b.photoBase64 || a.location != b.location ||
+                a.personnelId != b.personnelId || a.availability != b.availability ||
+                a.stationId != b.stationId || a.stationName != b.stationName;
+        }
+        if (!changed && quiet) {
+            if(feedback->text().startsWith("Inventory unavailable"))feedback->clear();
+            return true;
+        }
+        refreshStationFilter(); refreshMetrics(); applyFilters();
+        feedback->clear();
+        return true;
+    }
     void applyFilters() {
         table->query=query->text();
         table->typeFilter=typeFilter->currentIndex()>0?typeFilter->currentText():QString();
@@ -1586,39 +2300,43 @@ private:
         const QString current=stationFilter->currentData().toString();
         QStringList stationNames;
         for(const auto &record:equipmentRecords) {
-            const QString name=record.station.simplified();
+            const QString name=record.stationName.simplified();
             if(!name.isEmpty() && !stationNames.contains(name,Qt::CaseInsensitive)) stationNames.append(name);
         }
-        const bool hasReserve=std::any_of(equipmentRecords.cbegin(),equipmentRecords.cend(),[](const EquipmentRecord &r){return r.station.trimmed().isEmpty();});
+        const bool hasReserve=std::any_of(equipmentRecords.cbegin(),equipmentRecords.cend(),[](const EquipmentRecord &r){return r.availability==QStringLiteral("En réserve");});
         std::sort(stationNames.begin(),stationNames.end(),[](const QString &a,const QString &b){
             return QString::compare(a,b,Qt::CaseInsensitive)<0;
         });
         const QSignalBlocker blocker(stationFilter);
-        stationFilter->clear(); stationFilter->addItem("All staff",QString());
-        if(hasReserve) stationFilter->addItem("Not followed",QStringLiteral("__RESERVE__"));
+        stationFilter->clear(); stationFilter->addItem("All stations",QString());
+        if(hasReserve) stationFilter->addItem("In reserve",QStringLiteral("__RESERVE__"));
         for(const QString &name:stationNames) stationFilter->addItem(name,name);
         const int selected=stationFilter->findData(current);
         stationFilter->setCurrentIndex(selected>=0?selected:0);
     }
     void updateSelection() {
         const QString id=table->selectedId();
-        editButton->setEnabled(!id.isEmpty()); deleteButton->setEnabled(!id.isEmpty()); replacementButton->setEnabled(false);
-        detailsPanel->setEquipment(nullptr);
+        replacementButton->setEnabled(false);
+        replacementButton->setToolTip("Select assigned equipment that is Offline or in Maintenance.");
         for(const auto &r:equipmentRecords) if(r.id==id) {
+            replacementButton->setEnabled(r.availability==QStringLiteral("Affecté") &&
+                                          (r.status=="Offline" || r.status=="Maintenance"));
+            if(replacementButton->isEnabled())
+                replacementButton->setToolTip("Find a replacement on site, in reserve or on the market.");
             detailsPanel->setEquipment(&r);
-            replacementButton->setEnabled(!r.station.trimmed().isEmpty());
-            break;
+            return;
         }
+        detailsPanel->setEquipment(nullptr);
     }
     void refreshMetrics() {
         int counts[4]{int(equipmentRecords.size()),0,0,0};
-        for(const auto &r:equipmentRecords) {if(r.status=="Online")++counts[1];else if(r.status=="Offline")++counts[2];else ++counts[3];}
+        for(const auto &r:equipmentRecords) {if(r.status=="Online")++counts[1];else if(r.status=="Offline")++counts[2];else if(r.status=="Maintenance")++counts[3];}
         for(int i=0;i<4;++i) {
             metrics[i]->findChild<QLabel *>("metricValue")->setText(QString::number(counts[i]));
-            metrics[i]->findChild<QLabel *>("metricTotal")->setText(i?QString("/ %1 total").arg(counts[0]):"in inventory");
+            metrics[i]->findChild<QLabel *>("metricTotal")->setText(i?QString("of %1").arg(counts[0]):"in inventory");
             if(i==0) {
                 QSet<QString> kinds,followers; for(const auto &r:equipmentRecords){kinds.insert(r.type); if(!r.station.trimmed().isEmpty()) followers.insert(r.station.trimmed());}
-                if(auto *trend=metrics[0]->findChild<QLabel *>("metricTrend")) trend->setText(QString("%1 types · %2 staff following").arg(kinds.size()).arg(followers.size()));
+                if(auto *trend=metrics[0]->findChild<QLabel *>("metricTrend")) trend->setText(QString("%1 %2 · %3 staff").arg(kinds.size()).arg(kinds.size()==1?"type":"types").arg(followers.size()));
                 if(auto *share=metrics[0]->findChild<QLabel *>("metricShare")) share->hide();
                 if(auto *meterWidget=metrics[0]->findChild<QWidget *>("metricMeter")) meterWidget->hide();
                 continue;
@@ -1648,6 +2366,10 @@ private:
     }
 };
 
+}
+void openEquipmentAlert(QWidget *root,const QString &tag) {
+    if(auto *page=dynamic_cast<EquipmentPage*>(root->findChild<QWidget*>("equipmentPage")))
+        page->revealAlert(tag);
 }
 void setupEquipmentUi(QWidget *root)
 {

@@ -1,16 +1,18 @@
-#include "dashboardui.h"
 #include "apptheme.h"
 #include "skysensewindow.h"
 #include "loginatmosphere.h"
 #include "ui_skysensewindow.h"
 #include "equipmentui.h"
-#include "stationui.h"
-#include "maintenanceui.h"
+#include "monitoring.h"
 #include "serviceui.h"
+#include "dashboardui.h"
 #include "sidebar.h"
+#include "stationui.h"
+#include "staffui.h"
+#include "staffdesign.h"
+#include "maintenanceui.h"
+#include "mainwindow.h"
 #include "appsession.h"
-#include "compte.h"
-#include "connection.h"
 #include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
@@ -37,7 +39,7 @@
 #include <QMessageBox>
 #include <QResizeEvent>
 #include <QSignalBlocker>
-#include <QSoundEffect>
+#include "clicksound.h"
 #include <QStackedWidget>
 #include <QStackedLayout>
 #include <QToolButton>
@@ -60,35 +62,11 @@
 namespace {
 QString responsibleModule(const QString &role)
 {
-    const QString normalized = role.trimmed().toCaseFolded();
-    if (normalized == QStringLiteral("responsable equipment")) return QStringLiteral("Equipment");
-    if (normalized == QStringLiteral("responsable service")) return QStringLiteral("Services");
-    if (normalized == QStringLiteral("responsable maintenance")) return QStringLiteral("Maintenance");
-    if (normalized == QStringLiteral("responsable station")) return QStringLiteral("Stations");
-    if (normalized == QStringLiteral("responsable staff")) return QStringLiteral("Staff");
-    return {};
+    return role=="Station"?QStringLiteral("Stations"):role;
 }
-
-#ifdef SKYSENSE_UI_TESTS
-// Comptes de test hors Oracle (tests d'interface uniquement).
-QString demoRoleForEmail(const QString &email)
+QString displayWorkspaceRole(const QString &role)
 {
-    const QString user = email.trimmed().section(QLatin1Char('@'), 0, 0).toCaseFolded();
-    if (user == QStringLiteral("equipment.test")) return QStringLiteral("Responsable Equipment");
-    if (user == QStringLiteral("service.test")) return QStringLiteral("Responsable Service");
-    if (user == QStringLiteral("maintenance.test")) return QStringLiteral("Responsable Maintenance");
-    if (user == QStringLiteral("station.test")) return QStringLiteral("Responsable Station");
-    if (user == QStringLiteral("staff.test")) return QStringLiteral("Responsable Staff");
-    return QStringLiteral("Responsable");
-}
-#endif
-
-bool roleCanOpenModule(const QString &role, const QString &module)
-{
-    // L'administrateur ouvre toutes les gestions ; un responsable voit le tableau de bord et sa gestion.
-    if (Compte::estAdmin(role))
-        return true;
-    return module == QStringLiteral("Dashboard") || responsibleModule(role) == module;
+    return role=="Administrator"?role:role+" Manager";
 }
 
 class EyeSlashMark final : public QWidget
@@ -132,11 +110,11 @@ public:
         content->addWidget(iconCircle, 0, Qt::AlignHCenter);
         auto *eyebrow = new QLabel(QStringLiteral("ACCÈS À %1").arg(module.toUpper()), card); eyebrow->setAlignment(Qt::AlignCenter);
         eyebrow->setStyleSheet("color:#6680a8;font:700 10px 'Segoe UI';letter-spacing:1.6px;background:transparent;border:0;"); content->addWidget(eyebrow);
-        auto *title = new QLabel(QStringLiteral("Interface masquée"), card); title->setAlignment(Qt::AlignCenter);
+        auto *title = new QLabel(QStringLiteral("Restricted access"), card); title->setAlignment(Qt::AlignCenter);
         title->setObjectName(QStringLiteral("restrictedModuleTitle")); title->setStyleSheet("color:#102448;font:700 24px 'Segoe UI';background:transparent;border:0;"); content->addWidget(title);
-        auto *message = new QLabel(QStringLiteral("Votre rôle ne donne pas accès à cette gestion. Elle est réservée à son responsable."), card);
+        auto *message = new QLabel(QStringLiteral("Sign in with the manager account for this module to access it."), card);
         message->setAlignment(Qt::AlignCenter); message->setWordWrap(true); message->setMinimumHeight(56); message->setStyleSheet("color:#647895;font:14px 'Segoe UI';background:transparent;border:0;"); content->addWidget(message);
-        auto *roleNote = new QLabel(QStringLiteral("Connecté comme : %1").arg(AppSession::role()), card); roleNote->setObjectName(QStringLiteral("restrictedRoleNote"));
+        auto *roleNote = new QLabel(QStringLiteral("Signed in as %1").arg(displayWorkspaceRole(AppSession::role())), card); roleNote->setObjectName(QStringLiteral("restrictedRoleNote"));
         roleNote->setAlignment(Qt::AlignCenter); roleNote->setWordWrap(true); roleNote->setMinimumHeight(38); roleNote->setStyleSheet("color:#1769c2;font:600 12px 'Segoe UI';background:#f3f8ff;border:1px solid #e4effc;border-radius:10px;padding:8px 10px;"); content->addWidget(roleNote);
         outer->addWidget(card, 0, Qt::AlignHCenter); outer->addStretch();
     }
@@ -267,14 +245,14 @@ class UiFeedbackFilter final : public QObject
 {
 public:
     UiFeedbackFilter(QWidget *scope, QObject *parent)
-        : QObject(parent), scopeRoot(scope), clickSound(new QSoundEffect(this))
+        : QObject(parent), scopeRoot(scope), clickSound(new ClickSound(this))
     {
         clickSound->setObjectName("uiClickSound");
         clickSound->setSource(QUrl("qrc:/sounds/button_click.wav"));
         clickSound->setLoopCount(1);
         clickSound->setVolume(0.42f);
-        QObject::connect(clickSound, &QSoundEffect::statusChanged, this, [this] {
-            if (pendingClick && clickSound->status() == QSoundEffect::Ready) {
+        QObject::connect(clickSound, &ClickSound::statusChanged, this, [this] {
+            if (pendingClick && clickSound->status() == ClickSound::Ready) {
                 pendingClick = false;
                 clickSound->play();
             }
@@ -312,16 +290,16 @@ private:
     void playClick()
     {
         clickSound->stop();
-        if (clickSound->status() == QSoundEffect::Ready)
+        if (clickSound->status() == ClickSound::Ready)
             clickSound->play();
-        else if (clickSound->status() == QSoundEffect::Loading)
+        else if (clickSound->status() == ClickSound::Loading)
             pendingClick = true;
         else
             QApplication::beep();
     }
 
     QWidget *scopeRoot;
-    QSoundEffect *clickSound;
+    ClickSound *clickSound;
     bool pendingClick = false;
 };
 }
@@ -402,21 +380,18 @@ void SkySenseWindow::setupLoginUi()
         eye->setToolTip(eye->text());
         eye->setIcon(icon(reveal ? Symbol::EyeSlash : Symbol::Eye, QColor("#486594")));
     });
-    column->addWidget(passwordInput); addResponsiveGap(column, 8);
-    // Erreur de connexion affichee dans le formulaire (plus de fenetre surgissante).
-    auto *loginError = new QLabel(form); loginError->setObjectName("loginError"); loginError->setWordWrap(true);
-    loginError->setStyleSheet("QLabel#loginError{color:#d6455b;background:rgba(214,69,91,0.10);border:1px solid rgba(214,69,91,0.35);"
-                              "border-radius:8px;padding:8px 12px;font:600 12px 'Segoe UI';}");
-    loginError->hide(); column->addWidget(loginError); addResponsiveGap(column, 8);
-    connect(emailInput, &QLineEdit::textEdited, loginError, &QLabel::hide);
-    connect(passwordInput, &QLineEdit::textEdited, loginError, &QLabel::hide);
+    column->addWidget(passwordInput); addResponsiveGap(column, 12);
     auto *signInButton = new LoginAction("  Enter SkySense"); signInButton->setObjectName("signInButton");
     signInButton->setIcon(icon(Symbol::Enter, Qt::white)); signInButton->setIconSize(QSize(24, 24));
     signInButton->setFixedHeight(60); signInButton->setCursor(Qt::PointingHandCursor);
     signInButton->setDefault(true); signInButton->setAutoDefault(true);
+    connect(emailInput, &QLineEdit::returnPressed, signInButton, &QPushButton::click);
+    connect(passwordInput, &QLineEdit::returnPressed, signInButton, &QPushButton::click);
     auto *shadow = new QGraphicsDropShadowEffect(signInButton); shadow->setBlurRadius(24);
     shadow->setOffset(0, 6); shadow->setColor(QColor(0, 130, 230, 45)); signInButton->setGraphicsEffect(shadow);
-    column->addWidget(signInButton); column->addStretch(2); addResponsiveGap(column, 18);
+    column->addWidget(signInButton);
+    auto *loginError=label("","loginFeedback");loginError->setWordWrap(true);loginError->hide();
+    column->addWidget(loginError);column->addStretch(2);addResponsiveGap(column,18);
     column->addStretch(1);
     right->addStretch(); right->addWidget(form, 1); right->addStretch(); root->addWidget(leftPanel, 60); root->addWidget(rightPanel, 40);
     QWidget::setTabOrder(emailInput, passwordInput);
@@ -431,30 +406,29 @@ void SkySenseWindow::setupLoginUi()
     modulePages->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     modulePages->setMinimumSize(0, 0);
     QVector<QWidget *> restrictedOverlays;
-    QVector<QGraphicsBlurEffect *> moduleBlurEffects;
-    // Les pages des gestions utilisent la meme fenetre, session et connexion Oracle.
-    auto *stationPage = new QWidget;
-    setupStationUi(stationPage);
     auto *equipmentPage = new QWidget;
-    setupEquipmentUi(equipmentPage);
+    auto *stationsPage = new QWidget;
+    auto *servicesPage = new QWidget;
     auto *maintenancePage = new QWidget;
+    auto *staffPage = new QWidget;
+    setupEquipmentUi(equipmentPage);
+    setupStationUi(stationsPage);
+    setupServiceContent(servicesPage);
     setupMaintenanceContent(maintenancePage);
-    auto *servicePage = new QWidget;
-    setupServiceContent(servicePage);
-    const QStringList moduleNames{"Dashboard", "Stations", "Equipment", "Maintenance", "Services"};
+    setupStaffUi(staffPage);
+    const QStringList moduleNames{"Dashboard", "Stations", "Equipment", "Maintenance", "Staff", "Services"};
+    
     for (const QString &name : moduleNames) {
         QWidget *module = nullptr;
-        if (name == "Stations") module = stationPage;
+        if (name == "Stations") module = stationsPage;
         else if (name == "Equipment") module = equipmentPage;
         else if (name == "Maintenance") module = maintenancePage;
-        else if (name == "Services") module = servicePage;
+        else if (name == "Staff") module = staffPage;
+        else if (name == "Services") module = servicesPage;
         else {
-            module = new DashboardPage([this, modulePages, moduleNames](const QString &target) {
-                const int destination = moduleNames.indexOf(target);
-                if (destination >= 0) { modulePages->setCurrentIndex(destination); return; }
-                QMessageBox::information(this, target,
-                                         QString("The %1 module is not part of this version. "
-                                                 "It will be available after integration with the other modules.").arg(target));
+            module = new DashboardPage([modulePages,moduleNames](const QString &target) {
+                const int i=moduleNames.indexOf(target);
+                if(i>=0 && AppSession::canOpen(target)) modulePages->setCurrentIndex(i);
             });
         }
         auto *moduleHost = new QWidget(modulePages);
@@ -469,7 +443,6 @@ void SkySenseWindow::setupLoginUi()
         blur->setObjectName(QStringLiteral("moduleBlurEffect_%1").arg(name));
         blur->setBlurRadius(12.0);
         module->setProperty("roleAccessBlurEnabled", true);
-        moduleBlurEffects.append(blur);
         layer->addWidget(module);
         auto *restricted = new AccessRestrictedOverlay(name, moduleHost);
         restrictedOverlays.append(restricted);
@@ -482,7 +455,7 @@ void SkySenseWindow::setupLoginUi()
     auto *workspaceBodyLayout = new QVBoxLayout(workspaceBody);
     workspaceBodyLayout->setContentsMargins(0, 0, 0, 0);
     workspaceBodyLayout->setSpacing(0);
-    auto *sharedHeader = new QFrame(workspaceBody);
+    auto *sharedHeader = new StaffDesign::Masthead(workspaceBody);
     sharedHeader->setObjectName("workspaceHeader");
     sharedHeader->setFixedHeight(80);
     sharedHeader->setStyleSheet(
@@ -509,6 +482,16 @@ void SkySenseWindow::setupLoginUi()
     auto *headerLayout = new QHBoxLayout(sharedHeader);
     headerLayout->setContentsMargins(34, 12, 24, 12);
     headerLayout->setSpacing(16);
+    auto *staffTitle=new QWidget(sharedHeader);
+    auto *staffHeading=new QVBoxLayout(staffTitle);
+    staffHeading->setContentsMargins(0,0,8,0);staffHeading->setSpacing(0);
+    auto *eyebrow=new QLabel("Personnel",staffTitle);
+    eyebrow->setStyleSheet("font:600 12px 'Segoe UI';color:#554a88;background:transparent;");
+    auto *title=new QLabel("Staff Management",staffTitle);
+    title->setObjectName("staffHeadingText");
+    title->setStyleSheet("font:700 26px 'Segoe UI';color:#211a43;background:transparent;");
+    staffHeading->addWidget(eyebrow);staffHeading->addWidget(title);
+    headerLayout->addWidget(staffTitle);
     auto *sharedSearch = new QLineEdit(sharedHeader);
     sharedSearch->setObjectName("workspaceSearch");
     sharedSearch->setFixedHeight(50);
@@ -516,8 +499,18 @@ void SkySenseWindow::setupLoginUi()
     sharedSearch->setClearButtonEnabled(true);
     sharedSearch->addAction(workspaceHeaderIcon("search", QColor("#5d77ad")), QLineEdit::LeadingPosition);
     headerLayout->addWidget(sharedSearch, 1);
+    auto *staffCanvas=staffPage->property("staffCanvas").value<QWidget *>();
+    auto *notificationBell=staffCanvas->findChild<QPushButton *>("staffAlerteEffectif");
+    if(notificationBell) {
+        notificationBell->setParent(sharedHeader);
+        notificationBell->setCursor(Qt::PointingHandCursor);
+        notificationBell->setStyleSheet("QPushButton {padding:0;border:1px solid #dfdceb;border-radius:17px;background:#faf9ff;}"
+                                       "QPushButton:hover{background:#e8e4fa;}");
+        headerLayout->addWidget(notificationBell);
+    }
 
     auto *calendarLabel = new QLabel(sharedHeader);
+    calendarLabel->setObjectName("workspaceCalendarIcon");
     calendarLabel->setPixmap(workspaceHeaderIcon("calendar").pixmap(24, 24));
     calendarLabel->setFixedSize(24, 24);
     headerLayout->addWidget(calendarLabel);
@@ -528,7 +521,7 @@ void SkySenseWindow::setupLoginUi()
     sharedDate->setCalendarPopup(false);
     sharedDate->setButtonSymbols(QAbstractSpinBox::NoButtons);
     sharedDate->setReadOnly(true);
-    sharedDate->setFixedSize(235, 38);
+    sharedDate->setFixedSize(165, 38);
     sharedDate->setToolTip("Choose a date for the current workspace.");
     headerLayout->addWidget(sharedDate);
     auto *dateArrow = new QToolButton(sharedHeader);
@@ -572,12 +565,18 @@ void SkySenseWindow::setupLoginUi()
         datePopup->hide();
     });
     auto *divider = new QFrame(sharedHeader);
+    headerLayout->addWidget(Monitoring::bell(sharedHeader,workspacePage,[modulePages,equipmentPage,moduleNames](const QString &tag){
+        if(!AppSession::canOpen("Equipment"))return;
+        modulePages->setCurrentIndex(moduleNames.indexOf("Equipment"));
+        openEquipmentAlert(equipmentPage,tag);
+    }));
     divider->setObjectName("workspaceDivider"); divider->setFixedSize(1, 35);
     headerLayout->addWidget(divider);
     auto *avatar = new QLabel(sharedHeader);
     avatar->setObjectName("workspaceAvatar");
     avatar->setFixedSize(44, 44);
-    avatar->setPixmap(workspaceHeaderIcon("user", QColor("#5d77ad")).pixmap(28, 28));
+    avatar->setText("AM");
+    avatar->setStyleSheet("background:#eae6fa;color:#503c9d;border-radius:22px;font:700 16px 'Segoe UI';");
     avatar->setAlignment(Qt::AlignCenter);
     headerLayout->addWidget(avatar);
     auto *profileLayout = new QVBoxLayout;
@@ -602,8 +601,8 @@ void SkySenseWindow::setupLoginUi()
     profileMenu->setObjectName("workspaceProfileMenu");
     profileMenu->setStyleSheet(
         "QMenu{background:#ffffff;border:1px solid #dbe6f5;border-radius:12px;padding:8px;}"
-        "QMenu::item{color:#102448;padding:10px 16px;border-radius:7px;font:600 13px 'Segoe UI';}"
-        "QMenu::item:selected{background:#eef5ff;color:#0f58a8;}"
+        "QMenu::item{color:#b42332;padding:10px 16px;border-radius:7px;font:600 13px 'Segoe UI';}"
+        "QMenu::item:selected{background:#fff1f2;color:#9f1d2b;}"
         "QMenu::separator{height:1px;background:#e7edf6;margin:5px 8px;}"
     );
     auto *profileCard = new QFrame(profileMenu);
@@ -630,16 +629,19 @@ void SkySenseWindow::setupLoginUi()
     profileCardAction->setDefaultWidget(profileCard);
     profileMenu->addAction(profileCardAction);
     profileMenu->addSeparator();
-    auto *manageManagers = profileMenu->addAction("Manage managers");
-    manageManagers->setObjectName("workspaceManageManagersAction");
-    manageManagers->setIcon(workspaceHeaderIcon("user", QColor("#1769c2")));
-    manageManagers->setToolTip("Give a staff member an email/password access to one module");
+    auto *manageLogins=profileMenu->addAction("Manage manager accounts");
+    manageLogins->setObjectName("manageManagerAccounts");
+    connect(profileMenu,&QMenu::aboutToShow,this,[manageLogins]{manageLogins->setVisible(AppSession::isAdministrator());});
+    connect(manageLogins,&QAction::triggered,this,[staffPage,modulePages,moduleNames]{
+        if (!AppSession::isAdministrator()) return;
+        modulePages->setCurrentIndex(moduleNames.indexOf("Staff"));
+        openStaffAccess(staffPage);
+    });
     auto *headerSignOut = profileMenu->addAction("Sign out");
     headerSignOut->setObjectName("workspaceHeaderSignOutAction");
     headerSignOut->setIcon(workspaceHeaderIcon("logout", QColor("#b42332")));
     profileMenu->insertSeparator(headerSignOut);
-    connect(profileMenu, &QMenu::aboutToShow, this, [menuProfileName, menuProfileEmail, menuProfileRole, profileName, profileRole, manageManagers] {
-        manageManagers->setVisible(Compte::estAdmin(AppSession::role()));
+    connect(profileMenu, &QMenu::aboutToShow, this, [menuProfileName, menuProfileEmail, menuProfileRole, profileName, profileRole] {
         menuProfileName->setText(profileName->text());
         menuProfileEmail->setText(AppSession::email());
         menuProfileRole->setText(profileRole->text());
@@ -650,26 +652,35 @@ void SkySenseWindow::setupLoginUi()
     workspaceBodyLayout->addWidget(modulePages, 1);
     const QVector<QLineEdit *> moduleSearches{
         nullptr,
-        stationPage->findChild<QLineEdit *>("globalStationSearch"),
+        stationsPage->findChild<QLineEdit *>("globalStationSearch"),
         equipmentPage->findChild<QLineEdit *>("globalEquipmentSearch"),
         maintenancePage->findChild<QLineEdit *>("maintenanceGlobalSearch"),
-        servicePage->findChild<QLineEdit *>("serviceGlobalSearch")
+        staffPage->property("staffCanvas").value<QWidget *>()->findChild<QLineEdit *>("staffSearch"),
+        servicesPage->findChild<QLineEdit *>("serviceGlobalSearch")
     };
     const QStringList searchPrompts{
-        "Search a station, equipment or open a module...",
-        "Search for a station, city, or region...",
-        "Search equipment by ID, type, model or serial number...",
-        "Search maintenance by code, title, technician or status...",
-        "Search services by title, type, status or assignee..."
+        "Search stations, equipment, maintenance, staff or services...",
+        "Search stations by ID, name, city or region...",
+        "Search equipment by serial number, type, model, station or location...",
+        "Search maintenance by equipment, station or technician...",
+        "Search staff by name, function, status or email...",
+        "Search services by ID, title, type, station or assignee..."
     };
-    auto syncHeader = [modulePages, moduleSearches, searchPrompts, sharedSearch] {
+    auto syncHeader = [modulePages, moduleSearches, searchPrompts, sharedSearch, staffTitle, sharedHeader, notificationBell] {
         const int index = modulePages->currentIndex();
+        staffTitle->setVisible(index==4);
+        if(notificationBell) notificationBell->setVisible(index==4);
+        sharedHeader->setProperty("staffMode",index==4);
+        sharedHeader->fitControls();
+        sharedHeader->update();
+        sharedSearch->setVisible(index != 1 && index != 5);
         QSignalBlocker blocked(sharedSearch);
         sharedSearch->setPlaceholderText(searchPrompts.value(index));
         sharedSearch->setText(index >= 0 && index < moduleSearches.size() && moduleSearches[index]
                               ? moduleSearches[index]->text() : QString());
     };
     connect(modulePages, &QStackedWidget::currentChanged, this, [syncHeader](int) { syncHeader(); });
+    syncHeader();
     connect(sharedSearch, &QLineEdit::textChanged, this, [modulePages, moduleSearches](const QString &value) {
         const int index = modulePages->currentIndex();
         if (index >= 0 && index < moduleSearches.size() && moduleSearches[index])
@@ -679,24 +690,19 @@ void SkySenseWindow::setupLoginUi()
         if (modulePages->currentIndex() != 0) return;
         const QString query = sharedSearch->text().trimmed();
         for (int index = 1; index < moduleNames.size(); ++index)
-            if (moduleNames[index].contains(query, Qt::CaseInsensitive) && !query.isEmpty()) {
+            if (AppSession::canOpen(moduleNames[index]) && moduleNames[index].contains(query, Qt::CaseInsensitive) && !query.isEmpty()) {
                 modulePages->setCurrentIndex(index);
                 return;
             }
     });
     for (auto *moduleSearch : moduleSearches)
         if (moduleSearch) connect(moduleSearch, &QLineEdit::textChanged, this, [syncHeader](const QString &) { syncHeader(); });
-    equipmentPage->setProperty("workspaceReportDate", sharedDate->date());
-    connect(sharedDate, &QDateEdit::dateChanged, this, [equipmentPage](const QDate &date) {
-        equipmentPage->setProperty("workspaceReportDate", date);
+    const QList<QWidget *> dateAwarePages{stationsPage,equipmentPage,maintenancePage,staffPage,servicesPage};
+    for (QWidget *page : dateAwarePages) page->setProperty("workspaceReportDate", sharedDate->date());
+    connect(sharedDate, &QDateEdit::dateChanged, this, [equipmentPage, servicesPage, dateAwarePages](const QDate &date) {
+        for (QWidget *page : dateAwarePages) page->setProperty("workspaceReportDate", date);
         if (auto *equipmentDate = equipmentPage->findChild<QDateEdit *>("reportDatePicker")) equipmentDate->setDate(date);
-    });
-    // La date du rapport choisie dans l'en-tete partage est aussi celle du PDF Services.
-    servicePage->setProperty("workspaceReportDate", sharedDate->date());
-    if (auto *serviceDate = servicePage->findChild<QDateEdit *>("serviceReportDatePicker")) serviceDate->setDate(sharedDate->date());
-    connect(sharedDate, &QDateEdit::dateChanged, this, [servicePage](const QDate &date) {
-        servicePage->setProperty("workspaceReportDate", date);
-        if (auto *serviceDate = servicePage->findChild<QDateEdit *>("serviceReportDatePicker")) serviceDate->setDate(date);
+        if (auto *servicesDate = servicesPage->findChild<QDateEdit *>("serviceReportDatePicker")) servicesDate->setDate(date);
     });
     connect(dateArrow, &QToolButton::clicked, this, [sharedDate, dateArrow, datePopup, dateCalendar] {
         const QDate selected = sharedDate->date();
@@ -712,26 +718,34 @@ void SkySenseWindow::setupLoginUi()
         dateCalendar->setFocus();
     });
     syncHeader();
-    auto applyRoleAccess = [modulePages, moduleNames, restrictedOverlays, moduleBlurEffects,
+    auto applyRoleAccess = [modulePages, moduleNames, restrictedOverlays,
                             sharedSearch, sharedDate, dateArrow, syncHeader](const QString &role) {
         int landingIndex = moduleNames.indexOf(responsibleModule(role));
-        const bool workspaceAdmin = Compte::estAdmin(role);
+        const bool workspaceAdmin = AppSession::isAdministrator();
         if (workspaceAdmin) landingIndex = moduleNames.indexOf(QStringLiteral("Dashboard"));
         for (int index = 0; index < moduleNames.size(); ++index) {
-            const bool allowed = roleCanOpenModule(role, moduleNames.at(index));
+            const bool allowed = AppSession::canOpen(moduleNames.at(index));
             restrictedOverlays.value(index)->setVisible(!allowed);
-            moduleBlurEffects.value(index)->setEnabled(!allowed);
             if (auto *module = qobject_cast<QWidget *>(modulePages->widget(index)->property("protectedModuleWidget").value<QObject *>()))
             {
+                // Accessible modules do not need a blur effect around their contents.
+                if (allowed) {
+                    module->setGraphicsEffect(nullptr);
+                } else if (!module->graphicsEffect()) {
+                    auto *blur = new QGraphicsBlurEffect;
+                    blur->setBlurRadius(12.0);
+                    module->setGraphicsEffect(blur);
+                }
                 module->setProperty("roleAccessBlurEnabled", !allowed);
                 module->setEnabled(allowed);
+                module->setVisible(allowed);
             }
             if (auto *roleLabel = restrictedOverlays.value(index)->findChild<QLabel *>("restrictedRoleNote"))
-                roleLabel->setText(QStringLiteral("Connecté comme : %1").arg(role));
+                roleLabel->setText(QStringLiteral("Signed in as %1").arg(displayWorkspaceRole(role)));
         }
         if (landingIndex < 0) landingIndex = moduleNames.indexOf(QStringLiteral("Dashboard"));
         modulePages->setCurrentIndex(landingIndex);
-        const bool currentPageAllowed = roleCanOpenModule(role, moduleNames.at(landingIndex));
+        const bool currentPageAllowed = AppSession::canOpen(moduleNames.at(landingIndex));
         sharedSearch->setEnabled(currentPageAllowed);
         if (!currentPageAllowed) sharedSearch->clear();
         sharedDate->setEnabled(currentPageAllowed);
@@ -741,17 +755,21 @@ void SkySenseWindow::setupLoginUi()
     connect(modulePages, &QStackedWidget::currentChanged, this,
             [moduleNames, modulePages, sharedSearch, sharedDate, dateArrow](int index) {
         if (!AppSession::active() || index < 0 || index >= moduleNames.size()) return;
-        const QString role = AppSession::role();
-        const bool allowed = roleCanOpenModule(role, moduleNames.at(index));
+        const bool allowed = AppSession::canOpen(moduleNames.at(index));
         sharedSearch->setEnabled(allowed);
         if (!allowed) sharedSearch->clear();
         sharedDate->setEnabled(allowed);
         dateArrow->setEnabled(allowed);
     });
-    auto *workspaceSidebar = createSkySenseSidebar([modulePages, moduleNames](const QString &name) {
+    auto *workspaceSidebar = createSkySenseSidebar([modulePages, moduleNames, maintenancePage](const QString &name) {
         const int index = moduleNames.indexOf(name);
-        if (index >= 0) modulePages->setCurrentIndex(index);
-    }, "Dashboard", moduleNames);
+        if (index<0 || !AppSession::canOpen(name)) return;
+        modulePages->setCurrentIndex(index);
+        if (name == "Maintenance") {
+            if (auto *maintenance = maintenancePage->findChild<MainWindow *>())
+                maintenance->activateEmbeddedPage();
+        }
+    }, "Dashboard",moduleNames);
     workspaceSidebar->setObjectName("servicesSidebar");
     workspaceLayout->addWidget(workspaceSidebar);
     auto syncSidebarSelection = [workspaceSidebar, modulePages, moduleNames] {
@@ -773,16 +791,18 @@ void SkySenseWindow::setupLoginUi()
     pages->addWidget(loginPage);
     pages->addWidget(workspacePage);
     pages->setCurrentWidget(loginPage);
-    auto performSignOut = [this, pages, emailInput, passwordInput]() {
-        AppSession::clear(); passwordInput->clear(); emailInput->clear();
+    auto performSignOut = [this,pages,emailInput,passwordInput,loginError,staffPage,applyRoleAccess]() {
+        AppSession::clear();refreshStaffSession(staffPage);applyRoleAccess({});
+        passwordInput->clear();emailInput->clear();loginError->hide();
         pages->setCurrentWidget(loginPage);
     };
-    // Les acces des responsables se donnent dans la gestion Staff (section "Access"), integree a part.
-    connect(manageManagers, &QAction::triggered, this, [this]() {
-        QMessageBox::information(this, "Manage managers",
-                                 "Manager accounts are assigned from the Staff module's Access section. "
-                                 "The Staff module is not included in this project bundle; existing Oracle accounts can still sign in here.");
+    auto *sessionCheck=new QTimer(this);
+    connect(sessionCheck,&QTimer::timeout,this,[performSignOut,loginError] {
+        if (AppSession::active() && !AppSession::stillValid()) {
+            performSignOut();loginError->setText("Your access has changed. Sign in again.");loginError->show();
+        }
     });
+    sessionCheck->start(15000);
     connect(headerSignOut, &QAction::triggered, this, [this, profileMenu, performSignOut]() {
         profileMenu->close();
 #ifdef SKYSENSE_UI_TESTS
@@ -803,63 +823,29 @@ void SkySenseWindow::setupLoginUi()
         confirmation.setEscapeButton(QMessageBox::No);
         if (confirmation.exec() == QMessageBox::Yes) performSignOut();
     });
-    connect(signInButton, &QPushButton::clicked, this, [this, pages, workspacePage, emailInput, passwordInput, applyRoleAccess]() {
-        static const QRegularExpression emailPattern(QStringLiteral(R"(^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$)"));
-        const QString loginId = emailInput->text().trimmed();
-        auto *loginError = loginPage->findChild<QLabel *>("loginError");
-        const auto showLoginError = [loginError](const QString &message) {
-            if (loginError) { loginError->setText(message); loginError->show(); }
-        };
-        if (loginError) loginError->hide();
-#ifdef SKYSENSE_UI_TESTS
-        const bool initialAdmin = loginId.compare(QStringLiteral("admin"), Qt::CaseInsensitive) == 0;
-#else
-        const bool initialAdmin = false;
-#endif
-        if((!emailPattern.match(loginId).hasMatch() && !initialAdmin) || passwordInput->text().isEmpty()) {
-            showLoginError("Enter a valid work email and your password to continue.");
-            return;
-        }
-#ifdef SKYSENSE_UI_TESTS
-        const QString normalizedEmail = emailInput->text().trimmed();
-        passwordInput->clear();
-        AppSession::start(normalizedEmail, AppSession::nameFromEmail(normalizedEmail), demoRoleForEmail(normalizedEmail));
-#else
-        // Seuls les comptes enregistres dans PERSONNEL (email + mot de passe) peuvent entrer.
-        if (!Connection::createInstance().isConnected()) {
-            showLoginError("Oracle is not connected. Restart SkySense and connect to Oracle to sign in.");
-            return;
-        }
-        Compte::Utilisateur utilisateur;
+    connect(signInButton,&QPushButton::clicked,this,[this,pages,workspacePage,emailInput,passwordInput,loginError,
+                                                      applyRoleAccess,workspaceSidebar,staffPage]() {
+        if (pages->currentWidget()!=loginPage) return;
         QString error;
-        const bool authenticated = Compte().authentifier(loginId, passwordInput->text(), &utilisateur, &error);
+        const bool ok=AppSession::signIn(emailInput->text(),passwordInput->text(),error);
         passwordInput->clear();
-        if (!authenticated) {
-            showLoginError(error);
-            passwordInput->setFocus();
-            return;
+        if (!ok) {
+            loginError->setText(error);loginError->show();passwordInput->setFocus();return;
         }
-        AppSession::start(utilisateur.email, utilisateur.nomComplet, Compte::roleInterface(utilisateur.role));
-#endif
-        if (auto *sidebar = workspacePage->findChild<QWidget *>("servicesSidebar"))
-            for (auto *button : sidebar->findChildren<QPushButton *>())
-                if (button->property("nav").toBool())
-                    button->setVisible(roleCanOpenModule(AppSession::role(), button->text()));
+        loginError->hide();
+        const QString role=AppSession::role();
+        for (auto *button:workspaceSidebar->findChildren<QPushButton*>())
+            if (button->property("nav").toBool()) button->setEnabled(AppSession::canOpen(button->text()));
+        refreshStaffSession(staffPage);
         if (auto *profileName = workspacePage->findChild<QLabel *>("workspaceProfileName"))
             profileName->setText(AppSession::displayName());
         if (auto *profileRole = workspacePage->findChild<QLabel *>("workspaceProfileRole"))
-            profileRole->setText(AppSession::role());
-        applyRoleAccess(AppSession::role());
-        for (auto *nameLabel : workspacePage->findChildren<QLabel *>()) {
-            if (!nameLabel->property("sessionNameTemplate").isValid() && nameLabel->text().contains("Alex Martin"))
-                nameLabel->setProperty("sessionNameTemplate", nameLabel->text());
-            const QString nameTemplate = nameLabel->property("sessionNameTemplate").toString();
-            if (!nameTemplate.isEmpty()) {
-                QString value = nameTemplate;
-                value.replace("Alex Martin", AppSession::displayName());
-                nameLabel->setText(value);
-            }
+            profileRole->setText(displayWorkspaceRole(role));
+        if(auto *avatar=workspacePage->findChild<QLabel *>("workspaceAvatar")){
+            avatar->setText(StaffDesign::initials({},{},AppSession::displayName()));
+            avatar->setAccessibleName("Initials of "+AppSession::displayName());
         }
+        applyRoleAccess(AppSession::role());
         if (auto *staffRoot = workspacePage->findChild<QWidget *>("staffRoot")) {
             if (auto *canvas = staffRoot->property("staffCanvas").value<QWidget *>()) {
                 if (auto *staffName = canvas->findChild<QLabel *>("staffOperatorName"))
@@ -868,6 +854,7 @@ void SkySenseWindow::setupLoginUi()
         }
         pages->setCurrentWidget(workspacePage);
     });
+
 }
 void SkySenseWindow::setupStyles(QWidget *target)
 {

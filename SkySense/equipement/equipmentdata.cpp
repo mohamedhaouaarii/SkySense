@@ -2,6 +2,7 @@
 #include "equipement.h"
 #include "connection.h"
 #include <QDateTime>
+#include <QCoreApplication>
 #include <QRegularExpression>
 #include <QCollator>
 #include <QSet>
@@ -19,6 +20,7 @@ QString validateEquipment(const QVector<EquipmentRecord> &records)
     QSet<QString> ids, serials;
     const QStringList types{"Weather Station","Anemometer","Rain Gauge","Pyranometer","Barometer","Sky Camera"};
     const QStringList statuses{"Online","Offline","Maintenance"};
+    const QStringList availabilityStates{"Affecté","En réserve","Indisponible"};
     for (const auto &r : records) {
         const QString id = r.id.trimmed().toUpper();
         const QString serial = r.serialNumber.trimmed().toCaseFolded();
@@ -28,12 +30,15 @@ QString validateEquipment(const QVector<EquipmentRecord> &records)
             return "This equipment identifier already exists. Each identifier must be unique.";
         if (r.model.trimmed().isEmpty() || r.model.size() > 100)
             return "Enter a model (1–100 characters).";
-        if (serial.isEmpty() || r.serialNumber.size() > 80 || r.serialNumber.contains(QRegularExpression("[\\r\\n\\t]")))
-            return "Enter a serial number (1–80 characters, on one line).";
+        if (serial.isEmpty() || r.serialNumber.size() > 80 ||
+            !QRegularExpression("^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$").match(r.serialNumber.trimmed()).hasMatch())
+            return "Enter a valid serial number (1–80 letters, digits, dots, hyphens, underscores or /).";
         if (serials.contains(serial)) return "This serial number already belongs to another equipment item.";
-        if (!types.contains(r.type) || !statuses.contains(r.status) || r.station.size() > 100 ||
+        if (!types.contains(r.type) || !statuses.contains(r.status) ||
+            !availabilityStates.contains(r.availability) || r.station.size() > 100 ||
+            r.stationId.size() > 30 || r.stationName.size() > 100 ||
             r.location.size() > 150 || r.unit.size() > 20)
-            return "Select a valid equipment type and status, and keep the station, location and unit within their limits.";
+            return "Select valid equipment values and keep the staff, station, location and unit within their limits.";
         if (!QDateTime::fromString(r.updated, Qt::ISODate).isValid() ||
             QDateTime::fromString(r.updated, Qt::ISODate) > QDateTime::currentDateTime().addSecs(60))
             return "The equipment update date is invalid.";
@@ -74,20 +79,55 @@ EquipmentAssessment assessEquipment(const EquipmentRecord &record, const QDateTi
     return result;
 }
 
+namespace {
+bool eligibleForReplacement(const EquipmentRecord &selected)
+{
+    const bool assigned = selected.availability.compare(QStringLiteral("Affecté"), Qt::CaseInsensitive) == 0;
+    const bool needsReplacement = selected.status.compare(QStringLiteral("Offline"), Qt::CaseInsensitive) == 0 ||
+                                  selected.status.compare(QStringLiteral("Maintenance"), Qt::CaseInsensitive) == 0;
+    return assigned && needsReplacement;
+}
+
+bool sameReplacementSpecification(const EquipmentRecord &candidate, const EquipmentRecord &selected)
+{
+    return candidate.id.compare(selected.id, Qt::CaseInsensitive) != 0 &&
+           candidate.type.compare(selected.type, Qt::CaseInsensitive) == 0 &&
+           candidate.model.compare(selected.model, Qt::CaseInsensitive) == 0 &&
+           candidate.unit.compare(selected.unit, Qt::CaseInsensitive) == 0 &&
+           candidate.serialNumber.compare(selected.serialNumber, Qt::CaseInsensitive) != 0;
+}
+}
+
+QVector<EquipmentRecord> compatibleStationReplacements(
+    const QVector<EquipmentRecord> &records, const EquipmentRecord &selected)
+{
+    QVector<EquipmentRecord> result;
+    if (!eligibleForReplacement(selected) || selected.stationId.trimmed().isEmpty())
+        return result;
+
+    for (const EquipmentRecord &candidate : records) {
+        if (candidate.stationId.trimmed().isEmpty() ||
+            candidate.stationId.compare(selected.stationId, Qt::CaseInsensitive) != 0 ||
+            candidate.availability.compare(QStringLiteral("Affecté"), Qt::CaseInsensitive) != 0 ||
+            candidate.status.compare(QStringLiteral("Online"), Qt::CaseInsensitive) != 0 ||
+            !sameReplacementSpecification(candidate, selected))
+            continue;
+        result.append(candidate);
+    }
+    return result;
+}
+
 QVector<EquipmentRecord> compatibleReserveReplacements(
     const QVector<EquipmentRecord> &records, const EquipmentRecord &selected)
 {
     QVector<EquipmentRecord> result;
-    if (selected.station.trimmed().isEmpty())
+    if (!eligibleForReplacement(selected))
         return result;
 
     for (const EquipmentRecord &candidate : records) {
-        if (candidate.id == selected.id || !candidate.station.trimmed().isEmpty() ||
+        if (candidate.availability.compare(QStringLiteral("En réserve"), Qt::CaseInsensitive) != 0 ||
             candidate.status.compare(QStringLiteral("Online"), Qt::CaseInsensitive) != 0 ||
-            candidate.type.compare(selected.type, Qt::CaseInsensitive) != 0 ||
-            candidate.model.compare(selected.model, Qt::CaseInsensitive) != 0 ||
-            candidate.unit.compare(selected.unit, Qt::CaseInsensitive) != 0 ||
-            candidate.serialNumber.compare(selected.serialNumber, Qt::CaseInsensitive) == 0)
+            !sameReplacementSpecification(candidate, selected))
             continue;
         result.append(candidate);
     }
@@ -103,20 +143,22 @@ QVector<EquipmentRecord> filterEquipment(const QVector<EquipmentRecord> &records
     for (const auto &r : records) {
         const bool reserveFilter = station == QStringLiteral("__RESERVE__");
         if ((!type.isEmpty() && r.type != type) ||
-            (!station.isEmpty() && (reserveFilter ? !r.station.trimmed().isEmpty() : r.station != station)) ||
+            (!station.isEmpty() && (reserveFilter ? r.availability != QStringLiteral("En réserve") : r.stationName != station)) ||
             (!status.isEmpty() && r.status != status)) continue;
-        const QString haystack = normalized(r.id + " " + r.type + " " + r.station + " " + r.location + " " + r.unit + " " + r.status + " " + r.model + " " + r.serialNumber);
+        const QString haystack = normalized(r.serialNumber + " " + r.type + " " + r.model + " " + r.stationName + " " + r.location + " " + r.unit + " " + r.status + " " + r.availability);
         if (std::all_of(words.begin(), words.end(), [&](const QString &word){ return haystack.contains(word); }))
             result.append(r);
     }
     auto key = [column](const EquipmentRecord &r) {
         switch(column) {
+        case 1: return r.serialNumber;
         case 2: return r.type;
-        case 3: return r.station;
+        case 3: return r.stationName;
         case 4: return r.unit;
         case 5: return r.updated;
-        case 6: return r.status;
-        default: return r.id;
+        case 6: return r.availability;
+        case 7: return r.status;
+        default: return r.serialNumber;
         }
     };
     QCollator collator; collator.setNumericMode(true); collator.setCaseSensitivity(Qt::CaseInsensitive);
@@ -138,6 +180,13 @@ namespace {
 
 bool EquipmentStore::load(const QVector<EquipmentRecord> &initialRecords, QString *error)
 {
+    const bool preview = QCoreApplication::instance()->property("oraclePreview").toBool();
+    if (!preview && !Connection::createInstance().isConnected()) {
+        items.clear();
+        nextNumber = 1;
+        if (error) *error = QStringLiteral("Oracle connection unavailable. Reconnect before loading equipment.");
+        return false;
+    }
     if (Connection::createInstance().isConnected()) {
         Equipement model;
         if (!model.charger(&items, error)) {
@@ -148,14 +197,19 @@ bool EquipmentStore::load(const QVector<EquipmentRecord> &initialRecords, QStrin
     } else {
         items = initialRecords;
         if (items.isEmpty()) items = {
-            {"EQP-001","Weather Station","Alex Martin","", "2026-10-18T21:45:00","Online","Vaisala WXT536","WS536-78421",{}},
-            {"EQP-002","Anemometer","Sophie Chen","m/s","2026-10-18T22:07:00","Maintenance","WindMaster Pro","ANE-20489",{}},
-            {"EQP-003","Rain Gauge","James Wilson","mm","2026-10-12T10:20:00","Offline","RG-200","RG-20470",{}},
-            {"EQP-004","Pyranometer","Emma Davis","W/m²","2026-10-18T10:41:00","Online","SMP10","PYR-49024",{}},
-            {"EQP-005","Barometer","Alex Martin","hPa","2026-10-17T10:15:00","Maintenance","PTB110","BAR-11142",{}},
-            {"EQP-006","Sky Camera","Ryan Kim","","2026-10-18T10:37:00","Online","SkyCam 4K","CAM-38001",{}},
-            {"EQP-007","Weather Station","Sophie Chen","","2026-10-18T09:32:00","Online","Vaisala WXT536","WS536-78422",{}},
-            {"EQP-008","Rain Gauge","Ryan Kim","mm","2026-10-17T11:40:00","Online","RG-200","RG-20471",{}}
+            {"EQP-001","Weather Station","Alex Martin","", "2026-10-18T21:45:00","Online","Vaisala WXT536","WS536-78421",{}, {}, 0, "Affecté","ALP-03","Alpine Ridge"},
+            {"EQP-002","Anemometer","Sophie Chen","m/s","2026-10-18T22:07:00","Maintenance","WindMaster Pro","ANE-20489",{}, {}, 0, "Affecté","COA-01","Coastal Bay"},
+            {"EQP-003","Rain Gauge","James Wilson","mm","2026-10-12T10:20:00","Offline","RG-200","RG-20470",{}, {}, 0, "Affecté","VAL-07","Green Valley"},
+            {"EQP-004","Pyranometer","Emma Davis","W/m²","2026-10-18T10:41:00","Online","SMP10","PYR-49024",{}, {}, 0, "Affecté","PLA-08","Great Plains"},
+            {"EQP-005","Barometer","Alex Martin","hPa","2026-10-17T10:15:00","Maintenance","PTB110","BAR-11142",{}, {}, 0, "Affecté","DES-05","Desert View"},
+            {"EQP-006","Sky Camera","Ryan Kim","","2026-10-18T10:37:00","Online","SkyCam 4K","CAM-38001",{}, {}, 0, "Affecté","COA-01","Coastal Bay"},
+            {"EQP-007","Weather Station","Sophie Chen","","2026-10-18T09:32:00","Online","Vaisala WXT536","WS536-78422",{}, {}, 0, "Affecté","ALP-03","Alpine Ridge"},
+            {"EQP-008","Rain Gauge","Ryan Kim","mm","2026-10-17T11:40:00","Online","RG-200","RG-20471",{}, {}, 0, "Affecté","DES-05","Desert View"},
+            // Preview inventory for checking station-first and reserve replacement selection.
+            {"EQP-009","Anemometer","Sophie Chen","m/s","2026-10-18T22:10:00","Online","WindMaster Pro","ANE-20490",{}, "Coastal mast, 10 m - secondary mount", 0, "Affecté","COA-01","Coastal Bay"},
+            {"EQP-010","Rain Gauge","James Wilson","mm","2026-10-18T22:12:00","Online","RG-200","RG-20472",{}, "Main depot", 0, "En réserve","",""},
+            {"EQP-011","Rain Gauge","James Wilson","mm","2026-12-04T10:00:00","Online","RG-200","RG-20473",{}, "Open field, north sector", 0, "Affecté","VAL-07","Green Valley"},
+            {"EQP-012","Barometer","Emma Davis","hPa","2026-12-04T10:05:00","Online","PTB110","BAR-11143",{}, "Central reserve, shelf D", 0, "En réserve","",""}
         };
     }
     nextNumber = 1;
@@ -176,6 +230,11 @@ bool EquipmentStore::save(const QVector<EquipmentRecord> &records, QString *erro
     const QString validation = validateEquipment(records);
     if (!validation.isEmpty()) { if (error) *error = validation; return false; }
 
+    if (!QCoreApplication::instance()->property("oraclePreview").toBool() &&
+        !Connection::createInstance().isConnected()) {
+        if (error) *error = QStringLiteral("Oracle connection unavailable. Equipment changes were not saved.");
+        return false;
+    }
     if (Connection::createInstance().isConnected()) {
         Equipement modele;
         if (!modele.enregistrerListe(items, records, error)) return false;
@@ -198,6 +257,27 @@ QVector<EquipmentPersonChoice> EquipmentStore::followers(QString *error) const
     }
     for (const QString &name : stationNames(error)) people.append({0, name});
     return people;
+}
+
+QVector<EquipmentStationChoice> EquipmentStore::stations(QString *error) const
+{
+    QVector<EquipmentStationChoice> values;
+    if (Connection::createInstance().isConnected()) {
+        Equipement model;
+        if (!model.stations(&values, error)) return {};
+        return values;
+    }
+
+    const QVector<EquipmentStationChoice> previewStations{
+        {QStringLiteral("ALP-03"), QStringLiteral("Alpine Ridge")},
+        {QStringLiteral("COA-01"), QStringLiteral("Coastal Bay")},
+        {QStringLiteral("DES-05"), QStringLiteral("Desert View")},
+        {QStringLiteral("PLA-08"), QStringLiteral("Great Plains")},
+        {QStringLiteral("VAL-07"), QStringLiteral("Green Valley")},
+        {QStringLiteral("FOR-12"), QStringLiteral("Pine Forest")}
+    };
+    if (error) error->clear();
+    return previewStations;
 }
 
 QStringList EquipmentStore::stationNames(QString *error) const

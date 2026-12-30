@@ -2,18 +2,19 @@
 QWidget#equipmentRoot, QWidget#equipmentPage, QWidget#equipmentContent { background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #f7faff,stop:0.52 #f1f7ff,stop:1 #f8fbff); }
 QLabel { background: transparent; border: none; }
 QLabel[role="pageTitle"] { font-size: 34px; font-weight: 700; color: #080d2d; }
-QLabel[role="subtitle"] { font-size: 16px; color: #5d77ad; }
+QLabel[role="subtitle"] { font-size: 16px; color: #486181; }
 QLabel[role="sectionTitle"] { font-size: 20px; font-weight: 700; }
 QLabel[role="metricTitle"], QLabel[role="detailTitle"] { font-weight: 600; }
 QLabel[role="number"] { font-size: 32px; font-weight: 700; color: #080d2d; }
 QLabel[role="share"] { font-size: 12px; font-weight: 700; color: #476388; }
-QLabel[role="muted"], QLabel[role="smallMuted"] { color: #5d77ad; }
+QLabel[role="muted"], QLabel[role="smallMuted"] { color: #486181; }
 QLabel[role="smallMuted"] { font-size: 12px; }
-QLabel[role="recommendationCopy"] { font-size: 11px; color: #5d77ad; }
+QLabel[role="recommendationCopy"] { font-size: 12px; color: #486181; }
 QLabel[role="readingValue"] { font-size: 12px; font-weight: 600; }
-QLabel[role="trend"] { color: #00b45f; }
-QLabel[role="trend"][tone="red"] { color: #ff304a; }
-QLabel[role="trend"][tone="purple"] { color: #efa000; }
+QLabel[role="trend"] { color: #076644; }
+QLabel[role="trend"][tone="blue"] { color: #24549a; }
+QLabel[role="trend"][tone="red"] { color: #ac233d; }
+QLabel[role="trend"][tone="purple"] { color: #6541a7; }
 QFrame[role="topbar"] { background: #fcfdff; border: none; border-bottom: 1px solid #e0ebf8; }
 QFrame[role="divider"] { background: #d7e2f1; }
 QDateEdit#reportDatePicker { background: #ffffff; border: 1px solid #d7e5f7; border-radius: 8px; padding: 0 8px 0 10px; color: #17366f; font-weight: 600; min-width: 168px; }
@@ -47,10 +48,10 @@ QToolButton#editEquipmentButton:hover { background: #eef6ff; border-color: #c9e2
 QToolButton#deleteEquipmentButton:hover { background: #fff0f0; border-color: #ffd2d2; }
 QToolButton#editEquipmentButton:pressed { background: #dceeff; }
 QToolButton#deleteEquipmentButton:pressed { background: #ffe0e0; }
-QPushButton[primary="true"] { color: #ffffff; background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #4eb3ff,stop:0.18 #168cff,stop:1 #0061dd); border: 1px solid #087aff; border-top-color: #84ceff; border-bottom-color: #0054c1; border-radius: 9px; font-weight: 600; }
-QPushButton[primary="true"]:hover { background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #66c0ff,stop:0.2 #2397ff,stop:1 #0870eb); border-color: #61b5ff; }
-QPushButton[primary="true"]:pressed { background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #0058c5,stop:1 #0875e8); border-top-color: #004aa9; border-bottom-color: #48aaff; padding-top: 2px; }
-QPushButton[link="true"] { background: transparent; color: #0785ff; border: none; padding: 0 10px; }
+QPushButton[primary="true"] { color: #ffffff; background: #195bc4; border: 1px solid #195bc4; border-radius: 9px; font-weight: 600; }
+QPushButton[primary="true"]:hover { color: #ffffff; background: #164fb6; border: 1px solid #164fb6; border-radius: 9px; font-weight: 600; }
+QPushButton[primary="true"]:pressed { color: #ffffff; background: #103d90; border: 1px solid #103d90; border-radius: 9px; font-weight: 600; }
+QPushButton[link="true"] { background: transparent; color: #1658b8; border: none; padding: 0 10px; }
 QPushButton[nav="true"] { background: transparent; border: 1px solid transparent; color: #f1f7ff; text-align: left; padding: 0 16px; font-size: 16px; }
 QPushButton[nav="true"]:hover { background: #163b5c; }
 QPushButton[nav="true"][active="true"] { background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #079dff,stop:1 #0052cf); border: 1px solid #078dff; color: white; }

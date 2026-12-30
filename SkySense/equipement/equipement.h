@@ -19,6 +19,9 @@ class Equipement
     QString serialNumber;
     QString photoBase64;
     QString location;
+    QString availability = QStringLiteral("Affecté");
+    QString stationId;
+    QString stationName;
     int personnelId = 0;
 
   public:
@@ -48,6 +51,12 @@ class Equipement
     void setLocation(const QString &value) { location = value; }
     int getPersonnelId() const { return personnelId; }
     void setPersonnelId(const int &value) { personnelId = value; }
+    QString getAvailability() const { return availability; }
+    void setAvailability(const QString &value) { availability = value; }
+    QString getStationId() const { return stationId; }
+    void setStationId(const QString &value) { stationId = value; }
+    QString getStationName() const { return stationName; }
+    void setStationName(const QString &value) { stationName = value; }
 
     bool ajouter(QString *error = nullptr) const;
     bool modifier(const QString &originalId, QString *error = nullptr) const;
@@ -59,6 +68,7 @@ class Equipement
     bool charger(QVector<EquipmentRecord> *records, QString *error = nullptr) const;
     // Personnel pouvant suivre un equipement (association SUIVRE, 1,1 cote equipement).
     bool personnel(QVector<EquipmentPersonChoice> *people, QString *error = nullptr) const;
+    bool stations(QVector<EquipmentStationChoice> *stations, QString *error = nullptr) const;
     bool enregistrerListe(const QVector<EquipmentRecord> &previous, const QVector<EquipmentRecord> &records,
                           QString *error = nullptr) const;
 };

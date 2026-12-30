@@ -1,0 +1,15 @@
+-- OPTION UNIQUEMENT SI L'AJOUT DE COLONNES EST AUTORISE.
+-- Exemple pour Oracle XE 11g, en commentaires. Aucun CREATE TABLE.
+-- Verifier USER_TAB_COLUMNS, les contraintes et les donnees avant toute migration.
+-- ALTER TABLE PERSONNEL ADD (
+--   RFID_UID VARCHAR2(20 CHAR),
+--   DERNIER_SENS VARCHAR2(6 CHAR),
+--   DERNIER_POINTAGE TIMESTAMP(6) WITH TIME ZONE,
+--   HISTORIQUE_POINTAGE CLOB,
+--   CONSTRAINT UQ_PERSONNEL_RFID UNIQUE (RFID_UID),
+--   CONSTRAINT CK_PERSONNEL_SENS CHECK (DERNIER_SENS IN ('ENTREE','SORTIE')),
+--   CONSTRAINT CK_PERSONNEL_BADGE CHECK (RFID_UID IS NULL OR
+--     (LENGTH(RFID_UID) IN (8,14,20) AND REGEXP_LIKE(RFID_UID,'^[0-9A-F]+$','c')))
+-- );
+-- Les UID sont des chaines hexadecimales normalisees (4, 7 ou 10 octets).
+-- Les anciens employes restent sans badge ni pointage par defaut.

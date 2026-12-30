@@ -52,6 +52,7 @@ public:
     bool insert(ServiceRecord &item, QString *error = nullptr) const;
     bool update(const ServiceRecord &item, QString *error = nullptr) const;
     bool remove(const QString &id, QString *error = nullptr) const;
+    int nextNumber() const;
 
     // Controle de saisie en C++ avant toute requete (id non controle pour un ajout).
     static QString validate(const ServiceRecord &item, bool requireId);

@@ -2,30 +2,28 @@
 #define CONNECTION_H
 
 #include <QSqlDatabase>
-#include <QString>
+#include <QSqlError>
+#include <QDebug>
 
-// Meyers Singleton, following the connection workshop.
-class Connection final {
+class Connection
+{
 public:
-    static Connection &createInstance();
-
-    Connection(const Connection &) = delete;
-    Connection &operator=(const Connection &) = delete;
-
-    bool createConnection(const QString &dataSource,
-                          const QString &userName,
-                          const QString &password,
-                          QString *error = nullptr);
-    void closeConnection();
-    bool isConnected() const;
-    QSqlDatabase database() const;
+    static Connection& createInstance();
+    bool isConnected() const { return db.isOpen(); }
+    QSqlDatabase database() const { return db; }
+    QString lastConnectionError() const { return errorMessage; }
+    bool createConnection();
+    bool createConnection(const QString &password);
 
 private:
+    QSqlDatabase db;
+    QString errorMessage;
+
     Connection();
     ~Connection();
 
-    const QString connectionName;
-    QSqlDatabase db;
+    Connection(const Connection&) = delete;
+    Connection& operator=(const Connection&) = delete;
 };
 
 #endif // CONNECTION_H

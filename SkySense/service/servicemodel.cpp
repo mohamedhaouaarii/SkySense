@@ -225,6 +225,17 @@ bool ServiceModel::loadPersonnel(QVector<ServicePerson> &people, QString *error)
     return true;
 }
 
+int ServiceModel::nextNumber() const
+{
+    const QSqlDatabase db = Connection::createInstance().database();
+    if (!db.isValid() || !db.isOpen())
+        return 1;
+    QSqlQuery query(db);
+    if (query.exec(QStringLiteral("SELECT NVL(MAX(ID_SERVICE), 0) + 1 FROM SERVICE")) && query.next())
+        return query.value(0).toInt();
+    return 1;
+}
+
 bool ServiceModel::loadAll(QVector<ServiceRecord> &items, QString *error) const
 {
     QSqlDatabase db = connectedDatabase(error);

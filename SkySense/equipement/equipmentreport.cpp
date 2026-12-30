@@ -1,4 +1,5 @@
 #include "equipmentdata.h"
+#include "stationlabels.h"
 
 #include <QDateTime>
 #include <QFileInfo>
@@ -18,6 +19,9 @@ const QColor navy("#091B40"), blue("#0785FF"), muted("#5D77AD"), border("#D9E6F5
 
 QString stationName(const EquipmentRecord &record) {
     return record.station.section('\n', 0, 0).trimmed().isEmpty() ? "Not followed" : record.station.section('\n', 0, 0).trimmed();
+}
+QString deploymentStationName(const EquipmentRecord &record) {
+    return deploymentLabel(record);
 }
 void font(QPainter &p, int size, QColor color = navy, int weight = QFont::Normal) {
     p.setFont(QFont("Arial", size, weight)); p.setPen(color);
@@ -107,7 +111,7 @@ bool exportEquipmentPdf(const QString &filePath, const QVector<EquipmentRecord> 
         const qreal baseTotal = 955;
         qreal widths[9];
         for (int i = 0; i < 9; ++i) widths[i] = baseWidths[i] * availableWidth / baseTotal;
-        const QStringList labels{"Photo", "ID / Type", "Model", "Serial number", "Followed by", "Location", "Unit", "Status", "Last update"};
+        const QStringList labels{"Photo", "Type", "Model", "Serial number", "Responsible staff", "Location", "Unit", "Status", "Last update"};
         int x = 36;
         p.setPen(Qt::NoPen); p.setBrush(navy); p.drawRect(36, top, w-72, 30);
         font(p, 8, Qt::white, QFont::DemiBold);
@@ -117,8 +121,8 @@ bool exportEquipmentPdf(const QString &filePath, const QVector<EquipmentRecord> 
             const auto &r = records[i]; const int y = top + 30 + (i-start)*45;
             p.fillRect(36, y, w-72, 45, ((i-start)%2) ? QColor("#F4F8FD") : Qt::white);
             p.setPen(border); p.drawLine(36, y+45, w-36, y+45); x=36;
-            const QStringList vals{QString(), r.id + "\n" + r.type, r.model, r.serialNumber,
-                stationName(r), r.location.trimmed().isEmpty() ? "Not specified" : r.location,
+            const QStringList vals{QString(), r.type, r.model, r.serialNumber,
+                stationName(r), r.location.trimmed().isEmpty() ? "Not specified" : stationLocationLabel(r.location),
                 r.unit.trimmed().isEmpty() ? QString::fromUtf8("—") : r.unit, r.status, dateLabel(r)};
             for (int c=0; c<9; ++c) {
                 const int columnWidth = qRound(widths[c]);
@@ -138,13 +142,15 @@ bool exportEquipmentPdf(const QString &filePath, const QVector<EquipmentRecord> 
         const int page = pages + i + 1;
         p.fillRect(0,0,w,h,Qt::white); header(p,w,page,totalPages,"Equipment sheet");
         const auto &r = records[i]; const auto assessment = assessEquipment(r);
-        font(p, 20, navy, QFont::Bold); p.drawText(QRect(42, 92, w-300, 34), Qt::AlignVCenter, r.id + " - " + r.type);
+        font(p, 20, navy, QFont::Bold); p.drawText(QRect(42, 92, w-300, 34), Qt::AlignVCenter, r.serialNumber + " - " + r.type);
         font(p, 11, muted); p.drawText(QRect(42, 130, w-300, 24), Qt::AlignVCenter, r.model + "  |  Serial number " + r.serialNumber);
         drawReportPhoto(p, r, QRect(w-210, 92, 160, 110));
         const QList<QPair<QString, QString>> details{
-            {"Model", r.model}, {"Serial number", r.serialNumber}, {"Followed by", stationName(r)},
-            {"Location", r.location.trimmed().isEmpty() ? QStringLiteral("Not specified") : r.location},
-            {"Unit", r.unit.trimmed().isEmpty() ? QString::fromUtf8("—") : r.unit}, {"Status", r.status},
+            {"Model", r.model}, {"Serial number", r.serialNumber}, {"Station", deploymentStationName(r)}, {"Responsible staff", stationName(r)},
+            {"Location", r.location.trimmed().isEmpty() ? QStringLiteral("Not specified") : stationLocationLabel(r.location)},
+            {"Unit", r.unit.trimmed().isEmpty() ? QString::fromUtf8("—") : r.unit},
+            {"Availability", availabilityLabel(r.availability.trimmed())},
+            {"Status", r.status},
             {"Last update", dateLabel(r)}, {"Freshness", assessment.freshness}};
         int y=220;
         for (const auto &line : details) {
@@ -161,4 +167,40 @@ bool exportEquipmentPdf(const QString &filePath, const QVector<EquipmentRecord> 
     if (!file.commit()) return fail(file.errorString());
     if (error) error->clear();
     return true;
+}
+
+// A stock shortage means that no compatible online unit is explicitly kept in reserve.
+// Each serialized record is one physical device; totals are calculated, never typed manually.
+bool exportStockPdf(const QString &path, const QVector<EquipmentRecord> &records, const QStringList &types, const QDate &date, QString *error) {
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) { if(error)*error=file.errorString(); return false; }
+    QPdfWriter writer(&file); writer.setPageSize(QPageSize(QPageSize::A4)); writer.setResolution(96);
+    writer.setTitle("SkySense - Equipment stock and shortages");
+    QPainter p; if(!p.begin(&writer)) { if(error)*error="Cannot start PDF writer"; return false; }
+    const int w=writer.width();
+    font(p,20,navy,QFont::Bold); p.drawText(QRect(30,30,w-60,45),Qt::AlignVCenter,"SkySense | Equipment stock and shortages");
+    font(p,10,muted); p.drawText(QRect(30,90,w-60,45),Qt::TextWordWrap,QString("%1 | One record equals one physical device. Quantities are calculated from unique serial numbers.").arg(date.toString(Qt::ISODate)));
+    int y=150; int shortages=0;
+    for(const QString &type:types) {
+        int total=0, count=0; for(const auto &r:records) {
+            if(r.type.compare(type,Qt::CaseInsensitive)==0) ++total;
+            if(r.type.compare(type,Qt::CaseInsensitive)==0 &&
+               r.availability.compare(QStringLiteral("En réserve"),Qt::CaseInsensitive)==0 &&
+               r.status.compare(QStringLiteral("Online"),Qt::CaseInsensitive)==0) ++count;
+        }
+        // This report lists shortages only; the Statistics view shows all totals.
+        if(total==0 || count>0) continue;
+        const bool shortage=count==0;
+        font(p,13,shortage?QColor("#B42318"):QColor("#157F3B"),QFont::DemiBold);
+        p.drawText(QRect(40,y,w-80,30),Qt::AlignVCenter,
+                   QString("%1 — %2 total unit(s), %3 online reserve — %4")
+                       .arg(type).arg(total).arg(count).arg(shortage?"Out of stock":"Reserve available"));
+        y+=36;
+        if(shortage) ++shortages;
+    }
+    font(p,12,shortages?QColor("#B42318"):QColor("#157F3B"),QFont::DemiBold);
+    p.drawText(QRect(40,y,w-80,35),Qt::AlignVCenter,shortages
+        ? QString("%1 equipment type(s) require a reserve stock action.").arg(shortages)
+        : QStringLiteral("No shortage found by device type. Model compatibility requires a separate check."));
+    p.end(); if(!file.commit()) { if(error)*error=file.errorString(); return false; } if(error)error->clear(); return true;
 }

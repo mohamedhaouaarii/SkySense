@@ -46,8 +46,55 @@ QSqlDatabase database(QString *error)
 
 void setQueryError(QString *error, const QSqlQuery &query)
 {
-    if (error)
-        *error = query.lastError().text();
+    if (!error)
+        return;
+
+    const QString databaseError = query.lastError().text();
+    const QString normalizedError = databaseError.toUpper();
+
+    // Oracle returns technical constraint names.  The UI must give the
+    // operator a useful action instead of displaying ORA-xxxxx only.
+    if (normalizedError.contains(QStringLiteral("ORA-00001")))
+    {
+        if (normalizedError.contains(QStringLiteral("NUMERO_SERIE")) ||
+            normalizedError.contains(QStringLiteral("EQUIPEMENT_UK1")))
+        {
+            *error = QStringLiteral("This serial number already exists. Enter a unique serial number.");
+        }
+        else if (normalizedError.contains(QStringLiteral("IDENTIFIANT_EQUIPEMENT")) ||
+                 normalizedError.contains(QStringLiteral("PK_EQUIPEMENT")))
+        {
+            *error = QStringLiteral("The generated equipment identifier already exists. Refresh the inventory and retry.");
+        }
+        else
+        {
+            *error = QStringLiteral("A unique equipment value already exists. Check the serial number and retry.");
+        }
+        return;
+    }
+
+    if (normalizedError.contains(QStringLiteral("ORA-02291")))
+    {
+        *error = QStringLiteral("The selected staff member no longer exists. Refresh the staff list and retry.");
+        return;
+    }
+
+    if (normalizedError.contains(QStringLiteral("ORA-02292")))
+    {
+        *error = QStringLiteral("This equipment cannot be deleted because another record still refers to it.");
+        return;
+    }
+
+    if (normalizedError.contains(QStringLiteral("ORA-02290")) &&
+        normalizedError.contains(QStringLiteral("CK_EQUIPEMENT_DISPONIBILITE")))
+    {
+        *error = QStringLiteral("Oracle rejected the equipment availability value. No changes were saved. "
+                                "Use the updated SkySense build; if this message appears again, the live Oracle "
+                                "availability constraint needs a read-only check.");
+        return;
+    }
+
+    *error = databaseError;
 }
 
 void bindRecord(QSqlQuery &query, const EquipmentRecord &record)
@@ -59,19 +106,24 @@ void bindRecord(QSqlQuery &query, const EquipmentRecord &record)
     query.bindValue(QStringLiteral(":unit"), record.unit.trimmed());
     query.bindValue(QStringLiteral(":location"), nullableString(record.location));
     query.bindValue(QStringLiteral(":status"), record.status.trimmed());
+    const QString availability = record.availability.trimmed();
+    // Bind the Unicode label exactly as shown in the form so it matches the
+    // existing Oracle CHECK constraint (Affecté, En réserve, Indisponible).
+    query.bindValue(QStringLiteral(":availability"), availability);
     query.bindValue(QStringLiteral(":updated"), updateDate(record.updated));
     query.bindValue(QStringLiteral(":photo"), nullablePhoto(record.photoBase64));
     query.bindValue(QStringLiteral(":personnel"), record.personnelId > 0 ? QVariant(record.personnelId)
                                                                        : QVariant(QMetaType::fromType<int>()));
+    query.bindValue(QStringLiteral(":station_id"), nullableString(record.stationId));
 }
 
 QString insertSql()
 {
     return QStringLiteral(
         "INSERT INTO EQUIPEMENT (IDENTIFIANT_EQUIPEMENT, NUMERO_SERIE, TYPE_EQUIPEMENT, MODELE, UNITE, "
-        "EMPLACEMENT, STATUT, DATE_DERNIERE_MAJ, PHOTO, ID_PERSONNEL) "
-        "VALUES (:identifier, :serial, :type, :model, :unit, :location, :status, :updated, :photo, "
-        ":personnel)");
+        "EMPLACEMENT, STATUT, DISPONIBILITE, DATE_DERNIERE_MAJ, PHOTO, ID_PERSONNEL, ID_STATION) "
+        "VALUES (:identifier, :serial, :type, :model, :unit, :location, :status, :availability, :updated, :photo, "
+        ":personnel, :station_id)");
 }
 } // namespace
 
@@ -105,11 +157,20 @@ bool Equipement::charger(QVector<EquipmentRecord> *records, QString *error) cons
         const QDateTime date = query.value(5).toDateTime();
         record.updated = date.isValid() ? date.toString(Qt::ISODate) : QString();
         record.status = query.value(6).toString();
-        record.model = query.value(7).toString();
-        record.serialNumber = query.value(8).toString();
-        const QByteArray photo = query.value(9).toByteArray();
+        record.availability = query.value(7).toString();
+        if (record.availability.contains(QChar(0x00c3))) {
+            const QString decoded = QString::fromUtf8(record.availability.toLatin1());
+            if (!decoded.contains(QChar::ReplacementCharacter)) record.availability = decoded;
+        }
+        if (record.availability.trimmed().isEmpty())
+            record.availability = QStringLiteral("Affecté");
+        record.model = query.value(8).toString();
+        record.serialNumber = query.value(9).toString();
+        const QByteArray photo = query.value(10).toByteArray();
         record.photoBase64 = photo.isEmpty() ? QString() : QString::fromLatin1(photo.toBase64());
-        record.personnelId = query.value(10).isNull() ? 0 : query.value(10).toInt();
+        record.personnelId = query.value(11).isNull() ? 0 : query.value(11).toInt();
+        record.stationId = query.value(12).toString();
+        record.stationName = query.value(13).toString();
         loaded.append(record);
     }
     *records = loaded;
@@ -180,8 +241,8 @@ bool Equipement::modifier(const QString &originalId, QString *error) const
     QSqlQuery query(db);
     if (!query.prepare(
             QStringLiteral("UPDATE EQUIPEMENT SET NUMERO_SERIE=:serial, TYPE_EQUIPEMENT=:type, MODELE=:model, "
-                           "UNITE=:unit, EMPLACEMENT=:location, STATUT=:status, DATE_DERNIERE_MAJ=:updated, "
-                           "PHOTO=:photo, ID_PERSONNEL=:personnel WHERE IDENTIFIANT_EQUIPEMENT=:identifier")))
+                           "UNITE=:unit, EMPLACEMENT=:location, STATUT=:status, DISPONIBILITE=:availability, DATE_DERNIERE_MAJ=:updated, "
+                           "PHOTO=:photo, ID_PERSONNEL=:personnel, ID_STATION=:station_id WHERE IDENTIFIANT_EQUIPEMENT=:identifier")))
     {
         setQueryError(error, query);
         return false;
@@ -264,6 +325,32 @@ bool Equipement::personnel(QVector<EquipmentPersonChoice> *people, QString *erro
     return true;
 }
 
+bool Equipement::stations(QVector<EquipmentStationChoice> *stations, QString *error) const
+{
+    if (!stations)
+    {
+        if (error)
+            *error = QStringLiteral("The station list destination is invalid.");
+        return false;
+    }
+    const QSqlDatabase db = database(error);
+    if (!db.isValid() || !db.isOpen())
+        return false;
+    QSqlQuery query(db);
+    if (!query.exec(QStringLiteral("SELECT ID_STATION, NOM_STATION FROM STATION ORDER BY UPPER(NOM_STATION)")))
+    {
+        setQueryError(error, query);
+        return false;
+    }
+    QVector<EquipmentStationChoice> loaded;
+    while (query.next())
+        loaded.append({query.value(0).toString(), query.value(1).toString()});
+    *stations = loaded;
+    if (error)
+        error->clear();
+    return true;
+}
+
 QSqlQueryModel *Equipement::afficher(QString *error) const
 {
     auto *model = new QSqlQueryModel();
@@ -274,11 +361,12 @@ QSqlQueryModel *Equipement::afficher(QString *error) const
         delete model;
         return nullptr;
     }
-    // SUIVRE : le libelle du responsable est lu par jointure sur #ID_PERSONNEL.
+    // SUIVRE : responsable par #ID_PERSONNEL. The deployment station is read through #ID_STATION.
     model->setQuery(QStringLiteral("SELECT E.IDENTIFIANT_EQUIPEMENT, E.TYPE_EQUIPEMENT, "
                                    "TRIM(P.PRENOM || ' ' || P.NOM), E.EMPLACEMENT, E.UNITE, E.DATE_DERNIERE_MAJ, "
-                                   "E.STATUT, E.MODELE, E.NUMERO_SERIE, E.PHOTO, E.ID_PERSONNEL FROM EQUIPEMENT E "
+                                    "E.STATUT, E.DISPONIBILITE, E.MODELE, E.NUMERO_SERIE, E.PHOTO, E.ID_PERSONNEL, E.ID_STATION, S.NOM_STATION FROM EQUIPEMENT E "
                                    "LEFT JOIN PERSONNEL P ON P.ID_PERSONNEL=E.ID_PERSONNEL "
+                                   "LEFT JOIN STATION S ON S.ID_STATION=E.ID_STATION "
                                    "ORDER BY E.IDENTIFIANT_EQUIPEMENT"),
                     Connection::createInstance().database());
     if (model->lastError().isValid())
@@ -295,10 +383,11 @@ QSqlQueryModel *Equipement::afficher(QString *error) const
     model->setHeaderData(4, Qt::Horizontal, QStringLiteral("Unite"));
     model->setHeaderData(5, Qt::Horizontal, QStringLiteral("Derniere mise a jour"));
     model->setHeaderData(6, Qt::Horizontal, QStringLiteral("Statut"));
-    model->setHeaderData(7, Qt::Horizontal, QStringLiteral("Modele"));
-    model->setHeaderData(8, Qt::Horizontal, QStringLiteral("Numero de serie"));
-    model->setHeaderData(9, Qt::Horizontal, QStringLiteral("Photo"));
-    model->setHeaderData(10, Qt::Horizontal, QStringLiteral("ID personnel"));
+    model->setHeaderData(7, Qt::Horizontal, QStringLiteral("Disponibilite"));
+    model->setHeaderData(8, Qt::Horizontal, QStringLiteral("Modele"));
+    model->setHeaderData(9, Qt::Horizontal, QStringLiteral("Numero de serie"));
+    model->setHeaderData(10, Qt::Horizontal, QStringLiteral("Photo"));
+    model->setHeaderData(11, Qt::Horizontal, QStringLiteral("ID personnel"));
     if (error)
         error->clear();
     return model;
@@ -311,7 +400,8 @@ bool sameEquipmentRecord(const EquipmentRecord &a, const EquipmentRecord &b)
     return a.id == b.id && a.type == b.type && a.station == b.station && a.unit == b.unit &&
            a.updated == b.updated && a.status == b.status && a.model == b.model &&
            a.serialNumber == b.serialNumber && a.photoBase64 == b.photoBase64 && a.location == b.location &&
-           a.personnelId == b.personnelId;
+            a.personnelId == b.personnelId && a.availability == b.availability &&
+            a.stationId == b.stationId && a.stationName == b.stationName;
 }
 } // namespace
 
@@ -333,6 +423,23 @@ bool Equipement::enregistrerListe(const QVector<EquipmentRecord> &previous,
             *error = message;
         return false;
     };
+    // Serialize writes from this application and reject a stale generated identifier.
+    QSqlQuery lock(db);
+    if (!lock.exec(QStringLiteral("LOCK TABLE EQUIPEMENT IN EXCLUSIVE MODE")))
+        return fail(lock.lastError().text());
+    for (const EquipmentRecord &candidate : records) {
+        const bool existed = std::any_of(previous.cbegin(), previous.cend(), [&](const EquipmentRecord &old) {
+            return old.id.compare(candidate.id, Qt::CaseInsensitive) == 0;
+        });
+        if (!existed) {
+            QSqlQuery check(db);
+            if (!check.prepare(QStringLiteral("SELECT COUNT(*) FROM EQUIPEMENT WHERE UPPER(IDENTIFIANT_EQUIPEMENT)=UPPER(:id)")))
+                return fail(check.lastError().text());
+            check.bindValue(QStringLiteral(":id"), candidate.id);
+            if (!check.exec() || !check.next()) return fail(check.lastError().text());
+            if (check.value(0).toInt() != 0) return fail(QStringLiteral("Generated equipment ID already exists. Refresh the list and retry."));
+        }
+    }
     for (const EquipmentRecord &oldRecord : previous)
     {
         const bool stillExists =
@@ -382,6 +489,9 @@ Equipement::Equipement(const EquipmentRecord &valeur)
     this->photoBase64 = valeur.photoBase64;
     this->location = valeur.location;
     this->personnelId = valeur.personnelId;
+    this->availability = valeur.availability;
+    this->stationId = valeur.stationId;
+    this->stationName = valeur.stationName;
 }
 
 EquipmentRecord Equipement::getDonnees() const
@@ -398,6 +508,9 @@ EquipmentRecord Equipement::getDonnees() const
     valeur.photoBase64 = this->photoBase64;
     valeur.location = this->location;
     valeur.personnelId = this->personnelId;
+    valeur.availability = this->availability;
+    valeur.stationId = this->stationId;
+    valeur.stationName = this->stationName;
     return valeur;
 }
 
@@ -414,6 +527,9 @@ void Equipement::setDonnees(const EquipmentRecord &valeur)
     this->photoBase64 = valeur.photoBase64;
     this->location = valeur.location;
     this->personnelId = valeur.personnelId;
+    this->availability = valeur.availability;
+    this->stationId = valeur.stationId;
+    this->stationName = valeur.stationName;
 }
 
 // Lecture seule pour le tableau de bord (meme principe que afficher()).

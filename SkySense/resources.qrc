@@ -11,6 +11,8 @@
   <file>assets/logo/skysense_logo.png</file>
   <file>assets/logo/skysense_logo_login_hd.png</file>
   <file>assets/sounds/ui_click.wav</file>
+  <file>assets/sounds/alert_offline.wav</file>
+  <file>assets/sounds/alert_online.wav</file>
   <file alias="sounds/button_click.wav">assets/sounds/button_click.wav</file>
   <file>assets/stations/network_map.png</file>
   <file>assets/stations/station_01.png</file>
@@ -24,6 +26,8 @@
   <file alias="assets/reference.png">assets/staff/reference.png</file>
   <file alias="assets/skysense_logo.png">assets/staff/skysense_logo.png</file>
   <file>styles/staff.qss</file>
+  <file>assets/staff/sidebar_radar.jpg</file>
+  <file>assets/staff/header_radar.jpg</file>
  </qresource>
  <qresource prefix="/images">
   <file alias="background.jpg">assets/maintenance/background.jpg</file>

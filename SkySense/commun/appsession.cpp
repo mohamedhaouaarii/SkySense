@@ -1,30 +1,54 @@
 #include "appsession.h"
-#include <QRegularExpression>
+#include "staffaccounts.h"
+
+#include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QDebug>
 
 namespace {
-QString currentEmail;
-QString currentName;
-QString currentRole;
+StaffAccounts::Identity session;
+void identifyDatabaseSession(const QString &name)
+{
+    if (!QSqlDatabase::contains()) return;
+    const auto db=QSqlDatabase::database(QSqlDatabase::defaultConnection,false);
+    if (!db.isOpen() || db.driverName()!="QODBC") return;
+    QSqlQuery query(db);
+    if (!query.prepare("BEGIN DBMS_SESSION.SET_IDENTIFIER(?); END;")) {
+        qWarning()<<"Could not identify the Oracle operator:"<<query.lastError().text();
+        return;
+    }
+    query.addBindValue(name.left(48));
+    if (!query.exec()) qWarning()<<"Could not identify the Oracle operator:"<<query.lastError().text();
+}
 }
 
 namespace AppSession {
-QString nameFromEmail(const QString &email)
+
+bool signIn(const QString &email,const QString &password,QString &error)
 {
-    QString local = email.trimmed().section('@', 0, 0);
-    local.replace(QRegularExpression(QStringLiteral("[._-]+")), QStringLiteral(" "));
-    QStringList parts = local.split(' ', Qt::SkipEmptyParts);
-    for (QString &part : parts)
-        part = part.left(1).toUpper() + part.mid(1).toLower();
-    return parts.isEmpty() ? QStringLiteral("Local operator") : parts.join(' ');
+    clear();
+    if (!StaffAccounts::authenticate(email,password,session,error)) return false;
+    identifyDatabaseSession(session.name);
+    return true;
 }
-void start(const QString &email, const QString &fullName, const QString &role) {
-    currentEmail = email.trimmed();
-    currentName = fullName.trimmed().isEmpty() ? nameFromEmail(currentEmail) : fullName.trimmed();
-    currentRole = role.trimmed().isEmpty() ? QStringLiteral("Responsable") : role.trimmed();
+void clear() { session={};identifyDatabaseSession({}); }
+bool active() { return session.id!=0; }
+bool isAdministrator() { return active() && session.role=="Administrator"; }
+bool canOpen(const QString &module)
+{
+    if (!active()) return false;
+    if (isAdministrator() || module=="Dashboard") return true;
+    return module==(session.role=="Station" ? QStringLiteral("Stations") : session.role);
 }
-void clear() { currentEmail.clear(); currentName.clear(); currentRole.clear(); }
-bool active() { return !currentEmail.isEmpty(); }
-QString email() { return currentEmail; }
-QString displayName() { return currentName.isEmpty() ? QStringLiteral("Local operator") : currentName; }
-QString role() { return currentRole.isEmpty() ? QStringLiteral("Responsable") : currentRole; }
+bool stillValid()
+{
+    if (!active()) return false;
+    return StaffAccounts::current(session.id,session.revision,session.role);
+}
+qint64 accountId() { return session.id; }
+int revision() { return session.revision; }
+QString email() { return session.email; }
+QString displayName() { return session.name; }
+QString role() { return session.role; }
 }
